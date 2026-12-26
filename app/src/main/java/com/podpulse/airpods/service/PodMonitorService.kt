@@ -5,9 +5,11 @@ import android.app.Notification
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
+import android.bluetooth.BluetoothA2dp
 import android.bluetooth.BluetoothAdapter
 import android.bluetooth.BluetoothDevice
 import android.bluetooth.BluetoothManager
+import android.bluetooth.BluetoothProfile
 import android.bluetooth.le.BluetoothLeScanner
 import android.bluetooth.le.ScanCallback
 import android.bluetooth.le.ScanFilter
@@ -21,6 +23,7 @@ import android.content.pm.ServiceInfo
 import android.location.LocationManager
 import android.os.Build
 import android.os.IBinder
+import android.os.PowerManager
 import android.util.Log
 import androidx.core.app.NotificationCompat
 import com.podpulse.airpods.MainActivity
@@ -183,22 +186,15 @@ class PodMonitorService : Service() {
             when (action) {
                 BluetoothDevice.ACTION_ACL_CONNECTED -> {
                     if (MediaControlHelper.isAirPodsDevice(device) || isSelectedDevice(device)) {
-                        val hfpBat = MediaControlHelper.getBluetoothBatteryLevel(device)
-                        PodStateStore.update {
-                            it.copy(
-                                detected = true,
-                                bluetoothConnected = true,
-                                deviceName = safeDeviceName(device) ?: it.deviceName,
-                                deviceAddress = device?.address ?: it.deviceAddress,
-                                combinedHfpBattery = hfpBat ?: it.combinedHfpBattery,
-                                batterySource = if (it.batterySource == BatterySource.NONE && hfpBat != null) {
-                                    BatterySource.HFP
-                                } else it.batterySource,
-                                lastSyncEpochSec = System.currentTimeMillis() / 1000L
-                            )
-                        }
-                        device?.let { aapController.connect(it) }
-                        refreshNotificationAndWidget(force = true)
+                        handleAirPodsConnected(device)
+                    }
+                }
+                BluetoothA2dp.ACTION_CONNECTION_STATE_CHANGED -> {
+                    val connState = intent.getIntExtra(BluetoothProfile.EXTRA_STATE, -1)
+                    if (connState == BluetoothProfile.STATE_CONNECTED &&
+                        (MediaControlHelper.isAirPodsDevice(device) || isSelectedDevice(device))
+                    ) {
+                        handleAirPodsConnected(device)
                     }
                 }
                 BluetoothDevice.ACTION_ACL_DISCONNECTED -> {
@@ -228,7 +224,8 @@ class PodMonitorService : Service() {
                                     lastSyncEpochSec = System.currentTimeMillis() / 1000L
                                 )
                             }
-                            refreshNotificationAndWidget()
+                            LidOverlayPopup.refreshIfVisible(this@PodMonitorService)
+            refreshNotificationAndWidget()
                         }
                     }
                 }
@@ -270,7 +267,7 @@ class PodMonitorService : Service() {
 
             if (lidJustOpened && current.lidPopupEnabled && (now - lastPopupTimeMs > POPUP_COOLDOWN_MS)) {
                 lastPopupTimeMs = now
-                triggerLidPopup()
+                triggerPopup(subtitle = if (current.bluetoothConnected) "Connected" else "Case opened • Ready to connect")
             }
 
             // Throttle UI state writes to ~1.5s when steady (instant when any displayed field changes)
@@ -329,6 +326,7 @@ class PodMonitorService : Service() {
                 )
             }
 
+            LidOverlayPopup.refreshIfVisible(this@PodMonitorService)
             refreshNotificationAndWidget()
         }
 
@@ -345,7 +343,8 @@ class PodMonitorService : Service() {
         aapController = AapController(
             onEarDetectionChanged = { left, right ->
                 handleEarDetectionChange(left, right)
-                refreshNotificationAndWidget()
+                LidOverlayPopup.refreshIfVisible(this@PodMonitorService)
+            refreshNotificationAndWidget()
             },
             onBatteryUpdated = {
                 PodStateStore.update {
@@ -354,7 +353,8 @@ class PodMonitorService : Service() {
                         lastSyncEpochSec = System.currentTimeMillis() / 1000L
                     )
                 }
-                refreshNotificationAndWidget()
+                LidOverlayPopup.refreshIfVisible(this@PodMonitorService)
+            refreshNotificationAndWidget()
             }
         )
 
@@ -362,6 +362,7 @@ class PodMonitorService : Service() {
             addAction(BluetoothAdapter.ACTION_STATE_CHANGED)
             addAction(BluetoothDevice.ACTION_ACL_CONNECTED)
             addAction(BluetoothDevice.ACTION_ACL_DISCONNECTED)
+            addAction(BluetoothA2dp.ACTION_CONNECTION_STATE_CHANGED)
             addAction(ACTION_BT_BATTERY_CHANGED)
             addAction(LocationManager.PROVIDERS_CHANGED_ACTION)
         }
@@ -482,9 +483,44 @@ class PodMonitorService : Service() {
         }
     }
 
-    private fun triggerLidPopup() {
+    private fun handleAirPodsConnected(device: BluetoothDevice?) {
+        val hfpBat = MediaControlHelper.getBluetoothBatteryLevel(device)
+        val wasConnected = PodStateStore.state.value.bluetoothConnected
+        PodStateStore.update {
+            it.copy(
+                detected = true,
+                bluetoothConnected = true,
+                deviceName = safeDeviceName(device) ?: it.deviceName,
+                deviceAddress = device?.address ?: it.deviceAddress,
+                combinedHfpBattery = hfpBat ?: it.combinedHfpBattery,
+                batterySource = if (it.batterySource == BatterySource.NONE && hfpBat != null) {
+                    BatterySource.HFP
+                } else it.batterySource,
+                lastSyncEpochSec = System.currentTimeMillis() / 1000L
+            )
+        }
+        device?.let { aapController.connect(it) }
+
+        val now = System.currentTimeMillis()
+        val state = PodStateStore.state.value
+        val pm = getSystemService(Context.POWER_SERVICE) as? PowerManager
+        val screenInteractive = pm?.isInteractive ?: true
+
+        if (state.lidPopupEnabled && screenInteractive) {
+            if (LidOverlayPopup.isShowing()) {
+                LidOverlayPopup.refreshIfVisible(this, subtitleOverride = "Connected")
+            } else if (!wasConnected && (now - lastPopupTimeMs > POPUP_COOLDOWN_MS)) {
+                lastPopupTimeMs = now
+                triggerPopup(subtitle = "Connected")
+            }
+        }
+
+        refreshNotificationAndWidget(force = true)
+    }
+
+    private fun triggerPopup(subtitle: String? = null) {
         if (LidOverlayPopup.canShowOverlay(this)) {
-            LidOverlayPopup.show(this)
+            LidOverlayPopup.show(this, subtitleOverride = subtitle)
         } else {
             // Fallback when app is foregrounded (Android blocks bg activity start without overlay permission)
             val popupIntent = Intent(this, PopupActivity::class.java).apply {

@@ -1,6 +1,7 @@
 package com.podpulse.airpods.service
 
 import android.content.Context
+import android.content.Intent
 import android.graphics.Color
 import android.graphics.PixelFormat
 import android.graphics.Typeface
@@ -16,37 +17,63 @@ import android.view.WindowManager
 import android.widget.LinearLayout
 import android.widget.ProgressBar
 import android.widget.TextView
+import com.podpulse.airpods.MainActivity
 import com.podpulse.airpods.R
 import com.podpulse.airpods.ble.PodStateStore
 
 /**
  * Samsung One UI 9 frosted-glass floating bottom overlay with native Android 12+
- * hardware blur-behind and specular perimeter highlight.
+ * hardware blur-behind, specular perimeter highlight, and live in-place battery updates.
  */
 object LidOverlayPopup {
     private val mainHandler = Handler(Looper.getMainLooper())
     private var currentView: View? = null
     private var dismissRunnable: Runnable? = null
 
+    private var titleView: TextView? = null
+    private var subtitleView: TextView? = null
+    private var leftPctView: TextView? = null
+    private var leftBarView: ProgressBar? = null
+    private var rightPctView: TextView? = null
+    private var rightBarView: ProgressBar? = null
+    private var casePctView: TextView? = null
+    private var caseBarView: ProgressBar? = null
+
     fun canShowOverlay(context: Context): Boolean =
         Build.VERSION.SDK_INT < Build.VERSION_CODES.M || Settings.canDrawOverlays(context)
 
-    fun show(context: Context) {
+    fun isShowing(): Boolean = currentView != null
+
+    fun show(context: Context, subtitleOverride: String? = null) {
         if (!canShowOverlay(context)) return
         mainHandler.post {
             dismissInternal(context)
             val wm = context.getSystemService(Context.WINDOW_SERVICE) as? WindowManager ?: return@post
             val state = PodStateStore.state.value
+            val subtitleText = subtitleOverride ?: defaultSubtitle(state.bluetoothConnected)
 
             val card = buildOneUi9GlassCard(
-                context,
-                state.deviceName,
-                state.leftBattery ?: state.combinedHfpBattery, state.leftCharging,
-                state.rightBattery ?: state.combinedHfpBattery, state.rightCharging,
-                state.caseBattery, state.caseCharging
-            ) {
-                dismissInternal(context)
-            }
+                context = context,
+                title = state.deviceName,
+                subtitleText = subtitleText,
+                left = state.leftBattery ?: state.combinedHfpBattery,
+                leftCh = state.leftCharging,
+                right = state.rightBattery ?: state.combinedHfpBattery,
+                rightCh = state.rightCharging,
+                caseBat = state.caseBattery,
+                caseCh = state.caseCharging,
+                onOpenApp = {
+                    dismissInternal(context)
+                    val openIntent = Intent(context, MainActivity::class.java).apply {
+                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+                    }
+                    try {
+                        context.startActivity(openIntent)
+                    } catch (_: Throwable) {
+                    }
+                },
+                onClose = { dismissInternal(context) }
+            )
 
             val type = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
@@ -90,6 +117,35 @@ object LidOverlayPopup {
         }
     }
 
+    /**
+     * Live-updates the currently displayed popup in place when BLE battery packets or
+     * Bluetooth connection state arrive right after the popup opens.
+     */
+    fun refreshIfVisible(context: Context, subtitleOverride: String? = null) {
+        if (currentView == null) return
+        mainHandler.post {
+            if (currentView == null) return@post
+            val state = PodStateStore.state.value
+            titleView?.text = state.deviceName
+            if (subtitleOverride != null) {
+                subtitleView?.text = subtitleOverride
+            } else if (state.bluetoothConnected) {
+                subtitleView?.text = "Connected"
+            }
+
+            val left = state.leftBattery ?: state.combinedHfpBattery
+            val right = state.rightBattery ?: state.combinedHfpBattery
+            val caseBat = state.caseBattery
+
+            leftPctView?.text = formatBat(left, state.leftCharging)
+            leftBarView?.progress = left ?: 0
+            rightPctView?.text = formatBat(right, state.rightCharging)
+            rightBarView?.progress = right ?: 0
+            casePctView?.text = formatBat(caseBat, state.caseCharging)
+            caseBarView?.progress = caseBat ?: 0
+        }
+    }
+
     fun dismiss(context: Context) {
         mainHandler.post { dismissInternal(context) }
     }
@@ -97,6 +153,14 @@ object LidOverlayPopup {
     private fun dismissInternal(context: Context) {
         dismissRunnable?.let { mainHandler.removeCallbacks(it) }
         dismissRunnable = null
+        titleView = null
+        subtitleView = null
+        leftPctView = null
+        leftBarView = null
+        rightPctView = null
+        rightBarView = null
+        casePctView = null
+        caseBarView = null
         val view = currentView ?: return
         currentView = null
         try {
@@ -106,15 +170,23 @@ object LidOverlayPopup {
         }
     }
 
+    private fun defaultSubtitle(connected: Boolean): String =
+        if (connected) "Connected" else "Case opened • Ready to connect"
+
+    private fun formatBat(level: Int?, charging: Boolean): String =
+        level?.let { "$it%${if (charging) " ⚡" else ""}" } ?: "--"
+
     private fun buildOneUi9GlassCard(
         context: Context,
         title: String,
+        subtitleText: String,
         left: Int?,
         leftCh: Boolean,
         right: Int?,
         rightCh: Boolean,
         caseBat: Int?,
         caseCh: Boolean,
+        onOpenApp: () -> Unit,
         onClose: () -> Unit
     ): View {
         val wrapper = LinearLayout(context).apply {
@@ -133,19 +205,22 @@ object LidOverlayPopup {
             background = cardBg
             setPadding(dp(context, 22), dp(context, 20), dp(context, 22), dp(context, 20))
             elevation = dp(context, 16).toFloat()
+            setOnClickListener { onOpenApp() }
         }
 
         val header = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
         }
-        val titleView = TextView(context).apply {
+        val titleTv = TextView(context).apply {
             text = title
             setTextColor(Color.WHITE)
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 20f)
             typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
         }
+        titleView = titleTv
+
         val closeBtn = TextView(context).apply {
             text = "Done"
             setTextColor(Color.parseColor("#4B93FF"))
@@ -154,31 +229,47 @@ object LidOverlayPopup {
             setPadding(dp(context, 12), dp(context, 6), dp(context, 4), dp(context, 6))
             setOnClickListener { onClose() }
         }
-        header.addView(titleView)
+        header.addView(titleTv)
         header.addView(closeBtn)
         card.addView(header)
 
-        val subtitle = TextView(context).apply {
-            text = "Case opened • Ready to connect"
+        val subTv = TextView(context).apply {
+            text = subtitleText
             setTextColor(Color.parseColor("#A0A4B2"))
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
             setPadding(0, dp(context, 2), 0, dp(context, 16))
         }
-        card.addView(subtitle)
+        subtitleView = subTv
+        card.addView(subTv)
 
         val row = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
         }
-        row.addView(buildBatCol(context, "Left", left, leftCh))
-        row.addView(buildBatCol(context, "Right", right, rightCh))
-        row.addView(buildBatCol(context, "Case", caseBat, caseCh))
+        val (leftCol, lPct, lBar) = buildBatCol(context, "Left", left, leftCh)
+        val (rightCol, rPct, rBar) = buildBatCol(context, "Right", right, rightCh)
+        val (caseCol, cPct, cBar) = buildBatCol(context, "Case", caseBat, caseCh)
+        leftPctView = lPct
+        leftBarView = lBar
+        rightPctView = rPct
+        rightBarView = rBar
+        casePctView = cPct
+        caseBarView = cBar
+
+        row.addView(leftCol)
+        row.addView(rightCol)
+        row.addView(caseCol)
         card.addView(row)
 
         wrapper.addView(card)
         return wrapper
     }
 
-    private fun buildBatCol(context: Context, label: String, level: Int?, charging: Boolean): View {
+    private fun buildBatCol(
+        context: Context,
+        label: String,
+        level: Int?,
+        charging: Boolean
+    ): Triple<View, TextView, ProgressBar> {
         val col = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER_HORIZONTAL
@@ -199,7 +290,7 @@ object LidOverlayPopup {
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
         }
         val pct = TextView(context).apply {
-            text = level?.let { "$it%${if (charging) " ⚡" else ""}" } ?: "--"
+            text = formatBat(level, charging)
             setTextColor(Color.WHITE)
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 18f)
             typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
@@ -214,7 +305,7 @@ object LidOverlayPopup {
         col.addView(lbl)
         col.addView(pct)
         col.addView(bar)
-        return col
+        return Triple(col, pct, bar)
     }
 
     private fun dp(context: Context, value: Int): Int =

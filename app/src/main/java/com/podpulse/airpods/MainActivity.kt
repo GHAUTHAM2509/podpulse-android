@@ -856,11 +856,11 @@ private fun OneUi9SettingsCard(
         OneUiListDivider()
 
         OneUiToggleRow(
-            title = "Lid-open popup",
+            title = "Connection & lid popup",
             subtitle = if (overlayAllowed) {
-                "Frosted glass battery card when opening the case"
+                "Frosted glass battery card when AirPods connect or case opens"
             } else {
-                "Needs 'Appear on top' permission to pop up over other apps"
+                "Needs 'Appear on top' permission to pop up over Home screen"
             },
             checked = state.lidPopupEnabled,
             onCheckedChange = { enabled ->
