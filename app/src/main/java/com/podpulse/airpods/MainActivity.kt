@@ -11,6 +11,7 @@ import android.provider.Settings
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -50,6 +51,7 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
@@ -67,6 +69,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
@@ -88,16 +92,18 @@ import com.podpulse.airpods.service.PodMonitorService
 import com.podpulse.airpods.ui.AirPodsProHeroGraphic
 import com.podpulse.airpods.ui.OneUiActionRow
 import com.podpulse.airpods.ui.OneUiAmber
+import com.podpulse.airpods.ui.OneUiAudioWaveform
 import com.podpulse.airpods.ui.OneUiBg
-import com.podpulse.airpods.ui.OneUiBlue
-import com.podpulse.airpods.ui.OneUiBlueSoft
 import com.podpulse.airpods.ui.OneUiCard
 import com.podpulse.airpods.ui.OneUiCoral
+import com.podpulse.airpods.ui.OneUiGlassCard
+import com.podpulse.airpods.ui.OneUiGlassPill
+import com.podpulse.airpods.ui.OneUiGlassPillPressed
+import com.podpulse.airpods.ui.OneUiGlassRimBottom
+import com.podpulse.airpods.ui.OneUiGlassRimTop
 import com.podpulse.airpods.ui.OneUiGreen
 import com.podpulse.airpods.ui.OneUiListDivider
 import com.podpulse.airpods.ui.OneUiNoisePillItem
-import com.podpulse.airpods.ui.OneUiPill
-import com.podpulse.airpods.ui.OneUiPillPressed
 import com.podpulse.airpods.ui.OneUiTextMuted
 import com.podpulse.airpods.ui.OneUiTextPrimary
 import com.podpulse.airpods.ui.OneUiTextSecondary
@@ -141,7 +147,7 @@ class MainActivity : ComponentActivity() {
 
         setContent {
             PodPulseTheme {
-                OneUiDashboardScreen(
+                OneUi9DashboardScreen(
                     audioSyncManager = audioSyncManager,
                     hasPermissions = hasPermissions,
                     locationEnabled = locationEnabled,
@@ -234,7 +240,7 @@ class MainActivity : ComponentActivity() {
 }
 
 @Composable
-private fun OneUiDashboardScreen(
+private fun OneUi9DashboardScreen(
     audioSyncManager: AudioSyncManager,
     hasPermissions: Boolean,
     locationEnabled: Boolean,
@@ -248,59 +254,79 @@ private fun OneUiDashboardScreen(
     val state by PodStateStore.state.collectAsState()
     var showDevicePicker by remember { mutableStateOf(false) }
 
-    Column(
+    val accent = MaterialTheme.colorScheme.primary
+    val accentAlt = MaterialTheme.colorScheme.tertiary
+
+    // One UI 9 ambient pitch-black backdrop with soft dynamic wallpaper-tinted radial depth
+    Box(
         modifier = Modifier
             .fillMaxSize()
             .background(OneUiBg)
-            .verticalScroll(rememberScrollState())
-            .padding(horizontal = 16.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp)
+            .background(
+                Brush.radialGradient(
+                    colors = listOf(accent.copy(alpha = 0.16f), Color.Transparent),
+                    center = Offset(180f, 180f),
+                    radius = 900f
+                )
+            )
+            .background(
+                Brush.radialGradient(
+                    colors = listOf(accentAlt.copy(alpha = 0.11f), Color.Transparent),
+                    center = Offset(920f, 1100f),
+                    radius = 850f
+                )
+            )
     ) {
-        Spacer(Modifier.height(18.dp))
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 16.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp)
+        ) {
+            Spacer(Modifier.height(18.dp))
 
-        // Samsung One UI 7 Viewing Area (Hero Header + Device Graphic + Live Battery Pills)
-        OneUiHeroSection(
-            state = state,
-            onToggleMonitoring = onToggleMonitoring,
-            onPickDevice = { showDevicePicker = true },
-            onPreviewPopup = onPreviewPopup
-        )
+            OneUi9HeroSection(
+                state = state,
+                onToggleMonitoring = onToggleMonitoring,
+                onPickDevice = { showDevicePicker = true },
+                onPreviewPopup = onPreviewPopup
+            )
 
-        if (!hasPermissions) {
-            OneUiAlertCard(
-                icon = Icons.Rounded.Bluetooth,
-                accent = OneUiBlue,
-                title = "Permissions required",
-                body = "Grant Nearby Devices & Location so Android delivers live AirPods Pro 2 battery and ear-detection packets.",
-                cta = "Grant",
-                onClick = onRequestPermissions
+            if (!hasPermissions) {
+                OneUi9AlertCard(
+                    icon = Icons.Rounded.Bluetooth,
+                    accent = accent,
+                    title = "Permissions required",
+                    body = "Grant Nearby Devices & Location so Android delivers live AirPods Pro 2 battery and ear-detection packets.",
+                    cta = "Grant",
+                    onClick = onRequestPermissions
+                )
+            } else if (!locationEnabled) {
+                OneUi9AlertCard(
+                    icon = Icons.Rounded.LocationOn,
+                    accent = OneUiAmber,
+                    title = "Turn on Location",
+                    body = "Android blocks AirPods BLE battery scans while phone Location is turned off.",
+                    cta = "Enable",
+                    onClick = { MediaControlHelper.openLocationSettings(context) }
+                )
+            }
+
+            OneUi9NoiseControlCard(state = state)
+
+            // Isolated composable collecting AudioSyncState for 120fps zero-lag media/volume sync
+            OneUi9MediaVolumeCard(audioSyncManager = audioSyncManager)
+
+            OneUi9SettingsCard(
+                state = state,
+                overlayAllowed = overlayAllowed,
+                onOpenOverlaySettings = onOpenOverlaySettings,
+                onPickDevice = { showDevicePicker = true }
             )
-        } else if (!locationEnabled) {
-            OneUiAlertCard(
-                icon = Icons.Rounded.LocationOn,
-                accent = OneUiAmber,
-                title = "Turn on Location",
-                body = "Android blocks AirPods BLE battery scans while phone Location is turned off.",
-                cta = "Enable",
-                onClick = { MediaControlHelper.openLocationSettings(context) }
-            )
+
+            Spacer(Modifier.height(28.dp))
         }
-
-        // Noise Controls Focus Block (Samsung Galaxy Buds Manager Style)
-        OneUiNoiseControlCard(state = state)
-
-        // Media & Volume Focus Block (120fps isolated state, zero lag)
-        OneUiMediaVolumeCard(audioSyncManager = audioSyncManager)
-
-        // Earbud Settings & Smart Features (Unified One UI Grouped Card)
-        OneUiSettingsCard(
-            state = state,
-            overlayAllowed = overlayAllowed,
-            onOpenOverlaySettings = onOpenOverlaySettings,
-            onPickDevice = { showDevicePicker = true }
-        )
-
-        Spacer(Modifier.height(26.dp))
     }
 
     if (showDevicePicker) {
@@ -315,13 +341,14 @@ private fun OneUiDashboardScreen(
 }
 
 @Composable
-private fun OneUiHeroSection(
+private fun OneUi9HeroSection(
     state: AirPodsState,
     onToggleMonitoring: (Boolean) -> Unit,
     onPickDevice: () -> Unit,
     onPreviewPopup: () -> Unit
 ) {
-    // Live "Updated Xs ago" ticker isolated inside the hero subtitle
+    val accent = MaterialTheme.colorScheme.primary
+
     var nowSec by remember { mutableLongStateOf(System.currentTimeMillis() / 1000L) }
     LaunchedEffect(Unit) {
         while (true) {
@@ -340,7 +367,6 @@ private fun OneUiHeroSection(
     } else null
 
     Column(modifier = Modifier.fillMaxWidth()) {
-        // Top title row (One UI generous reachability typography)
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -356,46 +382,55 @@ private fun OneUiHeroSection(
                 Text(
                     text = state.deviceName,
                     color = OneUiTextPrimary,
-                    fontSize = 28.sp,
+                    fontSize = 29.sp,
                     fontWeight = FontWeight.Bold,
-                    letterSpacing = (-0.5).sp
+                    letterSpacing = (-0.6).sp
                 )
-                Spacer(Modifier.height(4.dp))
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Box(
-                        modifier = Modifier
-                            .size(8.dp)
-                            .clip(CircleShape)
-                            .background(
+                Spacer(Modifier.height(5.dp))
+                Surface(
+                    color = OneUiGlassPill,
+                    shape = RoundedCornerShape(50),
+                    border = BorderStroke(0.6.dp, OneUiGlassRimTop)
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(7.dp)
+                                .clip(CircleShape)
+                                .background(
+                                    when {
+                                        state.bluetoothConnected -> OneUiGreen
+                                        state.detected -> accent
+                                        else -> OneUiTextMuted
+                                    }
+                                )
+                        )
+                        Spacer(Modifier.width(7.dp))
+                        val statusLine = buildString {
+                            append(
                                 when {
-                                    state.bluetoothConnected -> OneUiGreen
-                                    state.detected -> OneUiBlue
-                                    else -> OneUiTextMuted
+                                    state.bluetoothConnected -> "Connected"
+                                    state.detected -> "Nearby"
+                                    state.monitoringActive -> "Scanning"
+                                    else -> "Paused"
                                 }
                             )
-                    )
-                    Spacer(Modifier.width(7.dp))
-                    val statusLine = buildString {
-                        append(
-                            when {
-                                state.bluetoothConnected -> "Connected"
-                                state.detected -> "Nearby"
-                                state.monitoringActive -> "Scanning"
-                                else -> "Paused"
+                            if (state.batterySource != BatterySource.NONE) {
+                                append(" • ${state.batterySource.badge}")
                             }
+                            if (freshness != null) {
+                                append(" • $freshness")
+                            }
+                        }
+                        Text(
+                            text = statusLine,
+                            color = OneUiTextSecondary,
+                            fontSize = 12.sp
                         )
-                        if (state.batterySource != BatterySource.NONE) {
-                            append(" • ${state.batterySource.badge}")
-                        }
-                        if (freshness != null) {
-                            append(" • $freshness")
-                        }
                     }
-                    Text(
-                        text = statusLine,
-                        color = OneUiTextSecondary,
-                        fontSize = 13.sp
-                    )
                 }
             }
 
@@ -404,17 +439,16 @@ private fun OneUiHeroSection(
                 onCheckedChange = onToggleMonitoring,
                 colors = SwitchDefaults.colors(
                     checkedThumbColor = Color.White,
-                    checkedTrackColor = OneUiBlue,
-                    uncheckedThumbColor = Color(0xFFD1D1D6),
-                    uncheckedTrackColor = OneUiPillPressed,
+                    checkedTrackColor = accent,
+                    uncheckedThumbColor = Color(0xFFD5D7E0),
+                    uncheckedTrackColor = OneUiGlassPillPressed,
                     uncheckedBorderColor = Color.Transparent
                 )
             )
         }
 
-        Spacer(Modifier.height(10.dp))
+        Spacer(Modifier.height(12.dp))
 
-        // Hero AirPods Pro 2 Card (One UI Galaxy Wearable centerpiece)
         OneUiCard {
             AirPodsProHeroGraphic(
                 connected = state.bluetoothConnected || state.detected,
@@ -432,21 +466,21 @@ private fun OneUiHeroSection(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                OneUiBatteryTile(
+                OneUi9BatteryTile(
                     modifier = Modifier.weight(1f),
                     label = "Left",
                     level = leftLevel,
                     charging = state.leftCharging,
                     inEar = state.leftInEar
                 )
-                OneUiBatteryTile(
+                OneUi9BatteryTile(
                     modifier = Modifier.weight(1f),
                     label = "Right",
                     level = rightLevel,
                     charging = state.rightCharging,
                     inEar = state.rightInEar
                 )
-                OneUiBatteryTile(
+                OneUi9BatteryTile(
                     modifier = Modifier.weight(1f),
                     label = "Case",
                     level = state.caseBattery,
@@ -462,13 +496,13 @@ private fun OneUiHeroSection(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
-                    text = if (state.lidOpen) "Case lid open" else "Updates automatically every few seconds",
+                    text = if (state.lidOpen) "Case lid open" else "Live battery sync active",
                     color = OneUiTextMuted,
                     fontSize = 12.sp
                 )
                 Text(
                     text = "Preview popup",
-                    color = OneUiBlue,
+                    color = accent,
                     fontSize = 12.5.sp,
                     fontWeight = FontWeight.SemiBold,
                     modifier = Modifier
@@ -482,15 +516,16 @@ private fun OneUiHeroSection(
 }
 
 @Composable
-private fun OneUiBatteryTile(
+private fun OneUi9BatteryTile(
     modifier: Modifier = Modifier,
     label: String,
     level: Int?,
     charging: Boolean,
     inEar: Boolean
 ) {
+    val accent = MaterialTheme.colorScheme.primary
     val barColor = when {
-        level == null -> OneUiPillPressed
+        level == null -> OneUiGlassPillPressed
         charging -> OneUiAmber
         level <= 20 -> OneUiCoral
         else -> OneUiGreen
@@ -498,8 +533,9 @@ private fun OneUiBatteryTile(
 
     Surface(
         modifier = modifier,
-        color = OneUiPill,
-        shape = RoundedCornerShape(18.dp)
+        color = OneUiGlassPill,
+        shape = RoundedCornerShape(20.dp),
+        border = BorderStroke(0.6.dp, OneUiGlassRimTop)
     ) {
         Column(
             modifier = Modifier.padding(horizontal = 12.dp, vertical = 12.dp),
@@ -528,7 +564,7 @@ private fun OneUiBatteryTile(
                         modifier = Modifier
                             .size(7.dp)
                             .clip(CircleShape)
-                            .background(OneUiBlue)
+                            .background(accent)
                     )
                 }
             }
@@ -547,7 +583,7 @@ private fun OneUiBatteryTile(
                     .height(5.dp)
                     .clip(RoundedCornerShape(3.dp)),
                 color = barColor,
-                trackColor = Color(0xFF32323A),
+                trackColor = Color(0xFF353847),
                 strokeCap = StrokeCap.Round
             )
             Spacer(Modifier.height(5.dp))
@@ -558,7 +594,7 @@ private fun OneUiBatteryTile(
                     level != null -> "Ready"
                     else -> "Offline"
                 },
-                color = if (inEar) OneUiBlue else OneUiTextMuted,
+                color = if (inEar) accent else OneUiTextMuted,
                 fontSize = 11.sp
             )
         }
@@ -566,7 +602,7 @@ private fun OneUiBatteryTile(
 }
 
 @Composable
-private fun OneUiNoiseControlCard(state: AirPodsState) {
+private fun OneUi9NoiseControlCard(state: AirPodsState) {
     val context = LocalContext.current
     val aapReady = state.aapStatus == AapStatus.CONNECTED
 
@@ -592,9 +628,9 @@ private fun OneUiNoiseControlCard(state: AirPodsState) {
             IconButton(
                 onClick = { PodMonitorService.retryAap(context) },
                 modifier = Modifier
-                    .size(36.dp)
+                    .size(38.dp)
                     .clip(CircleShape)
-                    .background(OneUiPill)
+                    .background(OneUiGlassPill)
             ) {
                 Icon(
                     imageVector = Icons.Rounded.Refresh,
@@ -657,8 +693,9 @@ private fun OneUiNoiseControlCard(state: AirPodsState) {
         if (!aapReady) {
             Spacer(Modifier.height(12.dp))
             Surface(
-                color = OneUiPill,
-                shape = RoundedCornerShape(16.dp)
+                color = OneUiGlassPill,
+                shape = RoundedCornerShape(16.dp),
+                border = BorderStroke(0.6.dp, OneUiGlassRimTop)
             ) {
                 Text(
                     text = state.statusNote ?: state.aapStatus.detail,
@@ -673,8 +710,9 @@ private fun OneUiNoiseControlCard(state: AirPodsState) {
 }
 
 @Composable
-private fun OneUiMediaVolumeCard(audioSyncManager: AudioSyncManager) {
+private fun OneUi9MediaVolumeCard(audioSyncManager: AudioSyncManager) {
     val haptic = LocalHapticFeedback.current
+    val accent = MaterialTheme.colorScheme.primary
     val audioState by audioSyncManager.audioState.collectAsState()
 
     OneUiCard {
@@ -691,15 +729,20 @@ private fun OneUiMediaVolumeCard(audioSyncManager: AudioSyncManager) {
             )
             Text(
                 text = if (audioState.isPlaying) "Playing" else "Synced",
-                color = if (audioState.isPlaying) OneUiBlue else OneUiTextSecondary,
+                color = if (audioState.isPlaying) accent else OneUiTextSecondary,
                 fontSize = 12.5.sp,
                 fontWeight = FontWeight.Medium
             )
         }
 
-        Spacer(Modifier.height(16.dp))
+        Spacer(Modifier.height(12.dp))
 
-        // Samsung One UI 7 thick pill volume bar (120fps, zero Binder lag)
+        // One UI 9 dynamic responsive waveform visualizer
+        OneUiAudioWaveform(isPlaying = audioState.isPlaying)
+
+        Spacer(Modifier.height(14.dp))
+
+        // One UI 9 decoupled thick frosted-glass pill volume bar + standalone Mute toggle
         OneUiVolumePillBar(
             volume = audioState.volume,
             maxVolume = audioState.maxVolume,
@@ -707,24 +750,25 @@ private fun OneUiMediaVolumeCard(audioSyncManager: AudioSyncManager) {
             onDragFinished = { audioSyncManager.refresh() }
         )
 
-        Spacer(Modifier.height(16.dp))
+        Spacer(Modifier.height(14.dp))
 
         Row(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             Surface(
                 modifier = Modifier
                     .weight(1f)
-                    .height(48.dp)
-                    .clip(RoundedCornerShape(24.dp))
+                    .height(50.dp)
+                    .clip(RoundedCornerShape(25.dp))
                     .clickable {
                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                         audioSyncManager.previousTrackAsync()
                     },
-                color = OneUiPill,
-                shape = RoundedCornerShape(24.dp)
+                color = OneUiGlassPill,
+                shape = RoundedCornerShape(25.dp),
+                border = BorderStroke(0.6.dp, OneUiGlassRimTop)
             ) {
                 Box(contentAlignment = Alignment.Center) {
                     Icon(Icons.Rounded.SkipPrevious, contentDescription = "Previous", tint = OneUiTextPrimary)
@@ -733,15 +777,15 @@ private fun OneUiMediaVolumeCard(audioSyncManager: AudioSyncManager) {
 
             Surface(
                 modifier = Modifier
-                    .weight(1.4f)
-                    .height(48.dp)
-                    .clip(RoundedCornerShape(24.dp))
+                    .weight(1.45f)
+                    .height(50.dp)
+                    .clip(RoundedCornerShape(25.dp))
                     .clickable {
                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                         audioSyncManager.togglePlayPauseAsync()
                     },
-                color = OneUiBlue,
-                shape = RoundedCornerShape(24.dp)
+                color = accent,
+                shape = RoundedCornerShape(25.dp)
             ) {
                 Box(contentAlignment = Alignment.Center) {
                     Icon(
@@ -756,14 +800,15 @@ private fun OneUiMediaVolumeCard(audioSyncManager: AudioSyncManager) {
             Surface(
                 modifier = Modifier
                     .weight(1f)
-                    .height(48.dp)
-                    .clip(RoundedCornerShape(24.dp))
+                    .height(50.dp)
+                    .clip(RoundedCornerShape(25.dp))
                     .clickable {
                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                         audioSyncManager.nextTrackAsync()
                     },
-                color = OneUiPill,
-                shape = RoundedCornerShape(24.dp)
+                color = OneUiGlassPill,
+                shape = RoundedCornerShape(25.dp),
+                border = BorderStroke(0.6.dp, OneUiGlassRimTop)
             ) {
                 Box(contentAlignment = Alignment.Center) {
                     Icon(Icons.Rounded.SkipNext, contentDescription = "Next", tint = OneUiTextPrimary)
@@ -774,13 +819,14 @@ private fun OneUiMediaVolumeCard(audioSyncManager: AudioSyncManager) {
 }
 
 @Composable
-private fun OneUiSettingsCard(
+private fun OneUi9SettingsCard(
     state: AirPodsState,
     overlayAllowed: Boolean,
     onOpenOverlaySettings: () -> Unit,
     onPickDevice: () -> Unit
 ) {
     val context = LocalContext.current
+    val accent = MaterialTheme.colorScheme.primary
     val scope = rememberCoroutineScope()
     var checkingUpdate by remember { mutableStateOf(false) }
     var downloadingUpdate by remember { mutableStateOf(false) }
@@ -814,7 +860,7 @@ private fun OneUiSettingsCard(
         OneUiToggleRow(
             title = "Lid-open popup",
             subtitle = if (overlayAllowed) {
-                "Floating battery card when opening the case"
+                "Frosted glass battery card when opening the case"
             } else {
                 "Needs 'Appear on top' permission to pop up over other apps"
             },
@@ -832,8 +878,11 @@ private fun OneUiSettingsCard(
             Button(
                 onClick = onOpenOverlaySettings,
                 modifier = Modifier.fillMaxWidth(),
-                colors = ButtonDefaults.buttonColors(containerColor = OneUiBlueSoft, contentColor = OneUiBlue),
-                shape = RoundedCornerShape(14.dp)
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = accent.copy(alpha = 0.2f),
+                    contentColor = accent
+                ),
+                shape = RoundedCornerShape(16.dp)
             ) {
                 Icon(Icons.Rounded.Layers, contentDescription = null, modifier = Modifier.size(16.dp))
                 Spacer(Modifier.width(8.dp))
@@ -901,7 +950,7 @@ private fun OneUiSettingsCard(
 }
 
 @Composable
-private fun OneUiAlertCard(
+private fun OneUi9AlertCard(
     icon: androidx.compose.ui.graphics.vector.ImageVector,
     accent: Color,
     title: String,
@@ -911,8 +960,12 @@ private fun OneUiAlertCard(
 ) {
     Surface(
         modifier = Modifier.fillMaxWidth(),
-        color = OneUiCard,
-        shape = RoundedCornerShape(24.dp)
+        color = OneUiGlassCard,
+        shape = RoundedCornerShape(26.dp),
+        border = BorderStroke(
+            0.85.dp,
+            Brush.verticalGradient(listOf(OneUiGlassRimTop, OneUiGlassRimBottom))
+        )
     ) {
         Row(
             modifier = Modifier
@@ -925,7 +978,7 @@ private fun OneUiAlertCard(
                 modifier = Modifier
                     .size(40.dp)
                     .clip(CircleShape)
-                    .background(accent.copy(alpha = 0.16f)),
+                    .background(accent.copy(alpha = 0.18f)),
                 contentAlignment = Alignment.Center
             ) {
                 Icon(icon, contentDescription = null, tint = accent, modifier = Modifier.size(20.dp))
@@ -937,7 +990,7 @@ private fun OneUiAlertCard(
             Button(
                 onClick = onClick,
                 colors = ButtonDefaults.buttonColors(containerColor = accent, contentColor = Color.White),
-                shape = RoundedCornerShape(14.dp)
+                shape = RoundedCornerShape(16.dp)
             ) {
                 Text(cta, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold)
             }
@@ -952,12 +1005,13 @@ private fun PairedDevicePickerDialog(
     onSelect: (String) -> Unit
 ) {
     val context = LocalContext.current
+    val accent = MaterialTheme.colorScheme.primary
     val devices = remember { MediaControlHelper.getPairedDevices(context) }
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        containerColor = OneUiCard,
-        shape = RoundedCornerShape(26.dp),
+        containerColor = Color(0xFF1A1C24),
+        shape = RoundedCornerShape(28.dp),
         title = { Text("Select AirPods", color = OneUiTextPrimary, fontWeight = FontWeight.Bold) },
         text = {
             if (devices.isEmpty()) {
@@ -975,8 +1029,9 @@ private fun PairedDevicePickerDialog(
                                 .fillMaxWidth()
                                 .clip(RoundedCornerShape(16.dp))
                                 .clickable { onSelect(dev.address) },
-                            color = OneUiPill,
-                            shape = RoundedCornerShape(16.dp)
+                            color = OneUiGlassPill,
+                            shape = RoundedCornerShape(16.dp),
+                            border = BorderStroke(0.6.dp, OneUiGlassRimTop)
                         ) {
                             Column(modifier = Modifier.padding(14.dp)) {
                                 Text(name, color = OneUiTextPrimary, fontWeight = FontWeight.Medium, fontSize = 14.sp)
@@ -989,7 +1044,7 @@ private fun PairedDevicePickerDialog(
         },
         confirmButton = {
             TextButton(onClick = onDismiss) {
-                Text("Close", color = OneUiBlue, fontWeight = FontWeight.SemiBold)
+                Text("Close", color = accent, fontWeight = FontWeight.SemiBold)
             }
         }
     )

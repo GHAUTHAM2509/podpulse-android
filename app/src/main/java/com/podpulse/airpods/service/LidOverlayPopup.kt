@@ -20,9 +20,8 @@ import com.podpulse.airpods.R
 import com.podpulse.airpods.ble.PodStateStore
 
 /**
- * Samsung One UI 7-style floating bottom overlay card that appears instantaneously over ANY app
- * or lockscreen when the AirPods Pro 2 case lid opens (bypasses Android 10+ background activity
- * launch restrictions via SYSTEM_ALERT_WINDOW).
+ * Samsung One UI 9 frosted-glass floating bottom overlay with native Android 12+
+ * hardware blur-behind and specular perimeter highlight.
  */
 object LidOverlayPopup {
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -39,7 +38,9 @@ object LidOverlayPopup {
             val wm = context.getSystemService(Context.WINDOW_SERVICE) as? WindowManager ?: return@post
             val state = PodStateStore.state.value
 
-            val card = buildOneUiCard(context, state.deviceName,
+            val card = buildOneUi9GlassCard(
+                context,
+                state.deviceName,
                 state.leftBattery ?: state.combinedHfpBattery, state.leftCharging,
                 state.rightBattery ?: state.combinedHfpBattery, state.rightCharging,
                 state.caseBattery, state.caseCharging
@@ -54,17 +55,24 @@ object LidOverlayPopup {
                 WindowManager.LayoutParams.TYPE_PHONE
             }
 
+            var flags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                flags = flags or WindowManager.LayoutParams.FLAG_BLUR_BEHIND
+            }
+
             val params = WindowManager.LayoutParams(
                 WindowManager.LayoutParams.MATCH_PARENT,
                 WindowManager.LayoutParams.WRAP_CONTENT,
                 type,
-                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
-                    WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
-                    WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED,
+                flags,
                 PixelFormat.TRANSLUCENT
             ).apply {
                 gravity = Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
                 y = dp(context, 24)
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                    blurBehindRadius = 48
+                }
             }
 
             try {
@@ -98,7 +106,7 @@ object LidOverlayPopup {
         }
     }
 
-    private fun buildOneUiCard(
+    private fun buildOneUi9GlassCard(
         context: Context,
         title: String,
         left: Int?,
@@ -115,15 +123,16 @@ object LidOverlayPopup {
         }
 
         val cardBg = GradientDrawable().apply {
-            setColor(Color.parseColor("#1C1C20"))
-            cornerRadius = dp(context, 28).toFloat()
+            setColor(Color.parseColor("#DD161820"))
+            cornerRadius = dp(context, 30).toFloat()
+            setStroke(dp(context, 1), Color.parseColor("#2EFFFFFF"))
         }
 
         val card = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
             background = cardBg
             setPadding(dp(context, 22), dp(context, 20), dp(context, 22), dp(context, 20))
-            elevation = dp(context, 12).toFloat()
+            elevation = dp(context, 16).toFloat()
         }
 
         val header = LinearLayout(context).apply {
@@ -139,7 +148,7 @@ object LidOverlayPopup {
         }
         val closeBtn = TextView(context).apply {
             text = "Done"
-            setTextColor(Color.parseColor("#3E8BFF"))
+            setTextColor(Color.parseColor("#4B93FF"))
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
             typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
             setPadding(dp(context, 12), dp(context, 6), dp(context, 4), dp(context, 6))
@@ -151,7 +160,7 @@ object LidOverlayPopup {
 
         val subtitle = TextView(context).apply {
             text = "Case opened • Ready to connect"
-            setTextColor(Color.parseColor("#98989F"))
+            setTextColor(Color.parseColor("#A0A4B2"))
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
             setPadding(0, dp(context, 2), 0, dp(context, 16))
         }
@@ -177,15 +186,16 @@ object LidOverlayPopup {
                 setMargins(dp(context, 6), 0, dp(context, 6), 0)
             }
             background = GradientDrawable().apply {
-                setColor(Color.parseColor("#25252B"))
-                cornerRadius = dp(context, 18).toFloat()
+                setColor(Color.parseColor("#B8252834"))
+                cornerRadius = dp(context, 20).toFloat()
+                setStroke(dp(context, 1), Color.parseColor("#22FFFFFF"))
             }
             setPadding(dp(context, 10), dp(context, 12), dp(context, 10), dp(context, 12))
         }
 
         val lbl = TextView(context).apply {
             text = label
-            setTextColor(Color.parseColor("#98989F"))
+            setTextColor(Color.parseColor("#A0A4B2"))
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
         }
         val pct = TextView(context).apply {

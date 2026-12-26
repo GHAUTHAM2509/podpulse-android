@@ -1,8 +1,11 @@
 package com.podpulse.airpods
 
+import android.os.Build
 import android.os.Bundle
+import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -19,6 +22,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -28,6 +32,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.text.font.FontWeight
@@ -36,12 +41,13 @@ import androidx.compose.ui.unit.sp
 import com.podpulse.airpods.ble.PodStateStore
 import com.podpulse.airpods.ui.AirPodsProHeroGraphic
 import com.podpulse.airpods.ui.OneUiAmber
-import com.podpulse.airpods.ui.OneUiBlue
-import com.podpulse.airpods.ui.OneUiCard
 import com.podpulse.airpods.ui.OneUiCoral
+import com.podpulse.airpods.ui.OneUiGlassCardStrong
+import com.podpulse.airpods.ui.OneUiGlassPill
+import com.podpulse.airpods.ui.OneUiGlassPillPressed
+import com.podpulse.airpods.ui.OneUiGlassRimBottom
+import com.podpulse.airpods.ui.OneUiGlassRimTop
 import com.podpulse.airpods.ui.OneUiGreen
-import com.podpulse.airpods.ui.OneUiPill
-import com.podpulse.airpods.ui.OneUiPillPressed
 import com.podpulse.airpods.ui.OneUiTextPrimary
 import com.podpulse.airpods.ui.OneUiTextSecondary
 import com.podpulse.airpods.ui.PodPulseTheme
@@ -49,13 +55,24 @@ import com.podpulse.airpods.ui.PodPulseTheme
 class PopupActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+
+        // Native One UI 9 hardware blur-behind on Android 12+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            window.addFlags(WindowManager.LayoutParams.FLAG_BLUR_BEHIND)
+            window.attributes = window.attributes.apply {
+                blurBehindRadius = 48
+            }
+        }
+
         setContent {
             PodPulseTheme {
                 val state by PodStateStore.state.collectAsState()
+                val accent = MaterialTheme.colorScheme.primary
+
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
-                        .background(Color.Black.copy(alpha = 0.28f))
+                        .background(Color.Black.copy(alpha = 0.24f))
                         .clickable(
                             interactionSource = remember { MutableInteractionSource() },
                             indication = null
@@ -70,8 +87,12 @@ class PopupActivity : ComponentActivity() {
                                 interactionSource = remember { MutableInteractionSource() },
                                 indication = null
                             ) {},
-                        color = OneUiCard,
-                        shape = RoundedCornerShape(30.dp)
+                        color = OneUiGlassCardStrong,
+                        shape = RoundedCornerShape(32.dp),
+                        border = BorderStroke(
+                            1.dp,
+                            Brush.verticalGradient(listOf(OneUiGlassRimTop, OneUiGlassRimBottom))
+                        )
                     ) {
                         Column(
                             modifier = Modifier.padding(horizontal = 22.dp, vertical = 22.dp),
@@ -128,12 +149,12 @@ class PopupActivity : ComponentActivity() {
                                 onClick = { finish() },
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .height(48.dp),
+                                    .height(50.dp),
                                 colors = ButtonDefaults.buttonColors(
-                                    containerColor = OneUiBlue,
+                                    containerColor = accent,
                                     contentColor = Color.White
                                 ),
-                                shape = RoundedCornerShape(24.dp)
+                                shape = RoundedCornerShape(25.dp)
                             ) {
                                 Text("Done", fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
                             }
@@ -148,15 +169,16 @@ class PopupActivity : ComponentActivity() {
 @Composable
 private fun PopupPillTile(modifier: Modifier, label: String, level: Int?, charging: Boolean) {
     val barColor = when {
-        level == null -> OneUiPillPressed
+        level == null -> OneUiGlassPillPressed
         charging -> OneUiAmber
         level <= 20 -> OneUiCoral
         else -> OneUiGreen
     }
     Surface(
         modifier = modifier,
-        color = OneUiPill,
-        shape = RoundedCornerShape(18.dp)
+        color = OneUiGlassPill,
+        shape = RoundedCornerShape(20.dp),
+        border = BorderStroke(0.6.dp, OneUiGlassRimTop)
     ) {
         Column(
             modifier = Modifier.padding(12.dp),
@@ -178,7 +200,7 @@ private fun PopupPillTile(modifier: Modifier, label: String, level: Int?, chargi
                     .height(5.dp)
                     .clip(RoundedCornerShape(3.dp)),
                 color = barColor,
-                trackColor = Color(0xFF32323A),
+                trackColor = Color(0xFF353847),
                 strokeCap = StrokeCap.Round
             )
         }
