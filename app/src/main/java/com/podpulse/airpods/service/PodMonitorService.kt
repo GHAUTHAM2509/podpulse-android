@@ -31,19 +31,28 @@ import com.podpulse.airpods.aap.AapController
 import com.podpulse.airpods.ble.AapStatus
 import com.podpulse.airpods.ble.AirPodsBleParser
 import com.podpulse.airpods.ble.BatterySource
+import com.podpulse.airpods.ble.LidState
 import com.podpulse.airpods.ble.NoiseControlMode
 import com.podpulse.airpods.ble.PodStateStore
 import com.podpulse.airpods.media.MediaControlHelper
 import com.podpulse.airpods.widget.PodBatteryWidget
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
 
 class PodMonitorService : Service() {
 
     companion object {
         private const val TAG = "PodMonitorService"
         private const val NOTIFICATION_ID = 1001
-        private const val POPUP_COOLDOWN_MS = 18_000L
+        private const val POPUP_COOLDOWN_MS = 12_000L
         private const val NOTIF_MIN_INTERVAL_MS = 2_500L
-        private const val BLE_PROCESS_INTERVAL_MS = 900L
+        private const val EAR_RESUME_WINDOW_MS = 5 * 60_000L
         private const val MIN_VALID_RSSI = -82
         private const val ACTION_BT_BATTERY_CHANGED = "android.bluetooth.device.action.BATTERY_LEVEL_CHANGED"
         private const val EXTRA_BT_BATTERY_LEVEL = "android.bluetooth.device.extra.BATTERY_LEVEL"
@@ -54,9 +63,11 @@ class PodMonitorService : Service() {
         const val ACTION_SET_CONV_AWARENESS = "com.podpulse.airpods.ACTION_SET_CONV_AWARENESS"
         const val ACTION_RETRY_AAP = "com.podpulse.airpods.ACTION_RETRY_AAP"
         const val ACTION_SELECT_DEVICE = "com.podpulse.airpods.ACTION_SELECT_DEVICE"
+        const val ACTION_SET_FOREGROUND_SCAN = "com.podpulse.airpods.ACTION_SET_FOREGROUND_SCAN"
         const val EXTRA_NOISE_MODE = "noise_mode"
         const val EXTRA_CONV_AWARENESS = "conv_awareness"
         const val EXTRA_DEVICE_ADDRESS = "device_address"
+        const val EXTRA_FOREGROUND_SCAN = "foreground_scan"
 
         fun start(context: Context) {
             val intent = Intent(context, PodMonitorService::class.java).apply { action = ACTION_START }
@@ -70,6 +81,17 @@ class PodMonitorService : Service() {
         fun stop(context: Context) {
             val intent = Intent(context, PodMonitorService::class.java).apply { action = ACTION_STOP }
             context.startService(intent)
+        }
+
+        fun setForegroundScan(context: Context, fast: Boolean) {
+            val intent = Intent(context, PodMonitorService::class.java).apply {
+                action = ACTION_SET_FOREGROUND_SCAN
+                putExtra(EXTRA_FOREGROUND_SCAN, fast)
+            }
+            try {
+                context.startService(intent)
+            } catch (_: Throwable) {
+            }
         }
 
         fun sendNoiseMode(context: Context, mode: NoiseControlMode) {
@@ -102,20 +124,23 @@ class PodMonitorService : Service() {
         }
     }
 
+    private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private var pollJob: Job? = null
     private var scanner: BluetoothLeScanner? = null
     private var scanning = false
+    private var fastForegroundScan = false
     private lateinit var aapController: AapController
 
-    private var lastLeftInEar = false
-    private var lastRightInEar = false
-    private var pausedByEarDetect = false
-    private var lastLidOpen = false
+    private var earBaselineReady = false
+    private var lastInEarCount = 0
+    private var pausedByEarDetectAtMs = 0L
+    private var lastLidState = LidState.UNKNOWN
     private var lastPopupTimeMs = 0L
-    private var lastBleProcessMs = 0L
     private var lastNotifUpdateMs = 0L
     private var lastNotifSignature = ""
     private var strongestRssiSeen = -100
     private var strongestRssiTimeMs = 0L
+    private var lastBlePacketMs = 0L
 
     private val btReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
@@ -124,7 +149,7 @@ class PodMonitorService : Service() {
                 BluetoothAdapter.ACTION_STATE_CHANGED -> {
                     val btState = intent.getIntExtra(BluetoothAdapter.EXTRA_STATE, BluetoothAdapter.ERROR)
                     if (btState == BluetoothAdapter.STATE_ON) {
-                        startBleScan()
+                        restartBleScan()
                         probePairedAirPods(connectAap = true)
                     } else if (btState == BluetoothAdapter.STATE_OFF) {
                         stopBleScan()
@@ -139,7 +164,7 @@ class PodMonitorService : Service() {
                 LocationManager.PROVIDERS_CHANGED_ACTION -> {
                     val locOn = MediaControlHelper.isLocationEnabled(this@PodMonitorService)
                     PodStateStore.update { it.copy(locationServiceEnabled = locOn) }
-                    if (locOn && !scanning) startBleScan()
+                    if (locOn && !scanning) restartBleScan()
                     return
                 }
             }
@@ -164,7 +189,8 @@ class PodMonitorService : Service() {
                                 combinedHfpBattery = hfpBat ?: it.combinedHfpBattery,
                                 batterySource = if (it.batterySource == BatterySource.NONE && hfpBat != null) {
                                     BatterySource.HFP
-                                } else it.batterySource
+                                } else it.batterySource,
+                                lastSyncEpochSec = System.currentTimeMillis() / 1000L
                             )
                         }
                         device?.let { aapController.connect(it) }
@@ -194,7 +220,8 @@ class PodMonitorService : Service() {
                                     combinedHfpBattery = pct,
                                     batterySource = if (it.batterySource == BatterySource.NONE) {
                                         BatterySource.HFP
-                                    } else it.batterySource
+                                    } else it.batterySource,
+                                    lastSyncEpochSec = System.currentTimeMillis() / 1000L
                                 )
                             }
                             refreshNotificationAndWidget()
@@ -216,26 +243,34 @@ class PodMonitorService : Service() {
             val parsed = AirPodsBleParser.parse(mfgData) ?: return
 
             val now = System.currentTimeMillis()
-            // Ignore weaker neighbor AirPods if a much stronger local beacon was seen recently
-            if (now - strongestRssiTimeMs < 8_000L && rssi < strongestRssiSeen - 14) {
+            if (now - strongestRssiTimeMs < 6_000L && rssi < strongestRssiSeen - 14) {
                 return
             }
-            if (rssi >= strongestRssiSeen || now - strongestRssiTimeMs >= 8_000L) {
+            if (rssi >= strongestRssiSeen || now - strongestRssiTimeMs >= 6_000L) {
                 strongestRssiSeen = rssi
                 strongestRssiTimeMs = now
             }
 
-            // Throttle processing to prevent Binder/UI flood & lag
-            val lidJustOpened = parsed.lidOpen && !lastLidOpen
-            val earChanged = (parsed.leftInEar != lastLeftInEar) || (parsed.rightInEar != lastRightInEar)
-            if (!lidJustOpened && !earChanged && (now - lastBleProcessMs < BLE_PROCESS_INTERVAL_MS)) {
-                return
+            // Detect lid-open transition immediately (never throttled)
+            val lidJustOpened = parsed.lidState == LidState.OPEN &&
+                lastLidState != LidState.OPEN
+            if (parsed.lidState != LidState.UNKNOWN) {
+                lastLidState = parsed.lidState
             }
-            lastBleProcessMs = now
 
+            // React immediately to ear-detection transitions (never throttled)
             val current = PodStateStore.state.value
-            val useAapBat = current.exactBatteryFromAap && current.aapStatus == AapStatus.CONNECTED
+            if (current.aapStatus != AapStatus.CONNECTED) {
+                handleEarDetectionChange(parsed.leftInEar, parsed.rightInEar)
+            }
 
+            if (lidJustOpened && current.lidPopupEnabled && (now - lastPopupTimeMs > POPUP_COOLDOWN_MS)) {
+                lastPopupTimeMs = now
+                triggerLidPopup()
+            }
+
+            // Throttle UI state writes to ~1.5s when steady (instant when any displayed field changes)
+            val useAapBat = current.exactBatteryFromAap && current.aapStatus == AapStatus.CONNECTED
             val leftBat = if (useAapBat) current.leftBattery else (parsed.leftBattery ?: current.leftBattery)
             val rightBat = if (useAapBat) current.rightBattery else (parsed.rightBattery ?: current.rightBattery)
             val caseBat = if (useAapBat) current.caseBattery else (parsed.caseBattery ?: current.caseBattery)
@@ -246,45 +281,49 @@ class PodMonitorService : Service() {
                 else -> BatterySource.NONE
             }
 
-            val updated = current.copy(
-                detected = true,
-                model = parsed.model,
-                deviceName = if (current.deviceName == "AirPods Pro (2nd gen)" && parsed.model.displayName.isNotBlank()) {
-                    parsed.model.displayName
-                } else current.deviceName,
-                leftBattery = leftBat,
-                rightBattery = rightBat,
-                caseBattery = caseBat,
-                leftCharging = parsed.leftCharging,
-                rightCharging = parsed.rightCharging,
-                caseCharging = parsed.caseCharging,
-                leftInEar = parsed.leftInEar,
-                rightInEar = parsed.rightInEar,
-                lidOpen = parsed.lidOpen,
-                batterySource = newSource
-            )
-
-            // Only emit to StateFlow when data actually changed — prevents unnecessary Compose recompositions!
-            if (updated != current) {
-                PodStateStore.update { updated }
+            val lidOpenNow = when (parsed.lidState) {
+                LidState.OPEN -> true
+                LidState.CLOSED, LidState.NOT_IN_CASE -> false
+                LidState.UNKNOWN -> current.lidOpen
             }
 
-            if (current.aapStatus != AapStatus.CONNECTED) {
-                handleEarDetectionChange(parsed.leftInEar, parsed.rightInEar)
-            }
+            val fieldsChanged =
+                leftBat != current.leftBattery ||
+                    rightBat != current.rightBattery ||
+                    caseBat != current.caseBattery ||
+                    parsed.leftCharging != current.leftCharging ||
+                    parsed.rightCharging != current.rightCharging ||
+                    parsed.caseCharging != current.caseCharging ||
+                    parsed.leftInEar != current.leftInEar ||
+                    parsed.rightInEar != current.rightInEar ||
+                    lidOpenNow != current.lidOpen ||
+                    !current.detected
 
-            if (lidJustOpened && current.lidPopupEnabled && (now - lastPopupTimeMs > POPUP_COOLDOWN_MS)) {
-                lastPopupTimeMs = now
-                val popupIntent = Intent(this@PodMonitorService, PopupActivity::class.java).apply {
-                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
-                }
-                try {
-                    startActivity(popupIntent)
-                } catch (e: Exception) {
-                    Log.w(TAG, "Unable to launch lid popup activity", e)
-                }
+            if (!fieldsChanged && (now - lastBlePacketMs < 2_500L)) {
+                return
             }
-            lastLidOpen = parsed.lidOpen
+            lastBlePacketMs = now
+
+            PodStateStore.update {
+                it.copy(
+                    detected = true,
+                    model = parsed.model,
+                    deviceName = if (it.deviceName == "AirPods Pro 2" && parsed.model.displayName.isNotBlank()) {
+                        parsed.model.displayName
+                    } else it.deviceName,
+                    leftBattery = leftBat,
+                    rightBattery = rightBat,
+                    caseBattery = caseBat,
+                    leftCharging = parsed.leftCharging,
+                    rightCharging = parsed.rightCharging,
+                    caseCharging = parsed.caseCharging,
+                    leftInEar = parsed.leftInEar,
+                    rightInEar = parsed.rightInEar,
+                    lidOpen = lidOpenNow,
+                    batterySource = newSource,
+                    lastSyncEpochSec = now / 1000L
+                )
+            }
 
             refreshNotificationAndWidget()
         }
@@ -297,13 +336,20 @@ class PodMonitorService : Service() {
 
     override fun onCreate() {
         super.onCreate()
+        PodStateStore.loadPrefs(this)
+
         aapController = AapController(
             onEarDetectionChanged = { left, right ->
                 handleEarDetectionChange(left, right)
                 refreshNotificationAndWidget()
             },
             onBatteryUpdated = {
-                PodStateStore.update { it.copy(batterySource = BatterySource.AAP) }
+                PodStateStore.update {
+                    it.copy(
+                        batterySource = BatterySource.AAP,
+                        lastSyncEpochSec = System.currentTimeMillis() / 1000L
+                    )
+                }
                 refreshNotificationAndWidget()
             }
         )
@@ -325,12 +371,27 @@ class PodMonitorService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
             ACTION_STOP -> {
+                pollJob?.cancel()
                 stopBleScan()
                 aapController.disconnect()
+                LidOverlayPopup.dismiss(this)
                 PodStateStore.update { it.copy(monitoringActive = false) }
                 stopForeground(STOP_FOREGROUND_REMOVE)
                 stopSelf()
                 return START_NOT_STICKY
+            }
+            ACTION_SET_FOREGROUND_SCAN -> {
+                val wantFast = intent.getBooleanExtra(EXTRA_FOREGROUND_SCAN, false)
+                if (wantFast != fastForegroundScan) {
+                    fastForegroundScan = wantFast
+                    if (scanning) restartBleScan()
+                }
+                if (wantFast) {
+                    startPeriodicPoll()
+                } else {
+                    pollJob?.cancel()
+                }
+                return START_STICKY
             }
             ACTION_SET_NOISE_MODE -> {
                 val name = intent.getStringExtra(EXTRA_NOISE_MODE)
@@ -340,8 +401,7 @@ class PodMonitorService : Service() {
                     if (!sent) {
                         PodStateStore.update {
                             it.copy(
-                                statusNote = "Noise Control requires an active AAP L2CAP 0x1001 link. " +
-                                    "Tap Refresh to retry, or press & hold your AirPods stem."
+                                statusNote = "Direct ANC requires Classic L2CAP 0x1001 (rejected by this phone's stock Bluetooth stack). Press & hold an AirPod stem to cycle modes."
                             )
                         }
                     }
@@ -382,10 +442,36 @@ class PodMonitorService : Service() {
                 locationServiceEnabled = locOn
             )
         }
-        startBleScan()
+        restartBleScan()
         probePairedAirPods(connectAap = true)
         refreshNotificationAndWidget(force = true)
         return START_STICKY
+    }
+
+    private fun startPeriodicPoll() {
+        pollJob?.cancel()
+        pollJob = serviceScope.launch {
+            while (isActive) {
+                probePairedAirPods(connectAap = false)
+                delay(4_000L)
+            }
+        }
+    }
+
+    private fun triggerLidPopup() {
+        if (LidOverlayPopup.canShowOverlay(this)) {
+            LidOverlayPopup.show(this)
+        } else {
+            // Fallback when app is foregrounded (Android blocks bg activity start without overlay permission)
+            val popupIntent = Intent(this, PopupActivity::class.java).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+            }
+            try {
+                startActivity(popupIntent)
+            } catch (e: Exception) {
+                Log.w(TAG, "Background popup blocked; grant 'Appear on top' permission.", e)
+            }
+        }
     }
 
     private fun startAsForeground() {
@@ -401,6 +487,11 @@ class PodMonitorService : Service() {
         }
     }
 
+    private fun restartBleScan() {
+        stopBleScan()
+        startBleScan()
+    }
+
     @SuppressLint("MissingPermission")
     private fun startBleScan() {
         if (scanning) return
@@ -410,26 +501,43 @@ class PodMonitorService : Service() {
 
         scanner = adapter.bluetoothLeScanner ?: return
 
-        // Match ALL Apple (0x004C) advertisements with empty data/mask so Android never rejects
-        // 27-byte AirPods packets due to exact-length filter mismatch.
-        val filter = ScanFilter.Builder()
-            .setManufacturerData(AirPodsBleParser.APPLE_COMPANY_ID, byteArrayOf(), byteArrayOf())
+        // CAPod-proven exact 27-byte Apple Proximity Pairing filter (0x07, 0x19)
+        val data = ByteArray(27).apply {
+            this[0] = AirPodsBleParser.PROXIMITY_PAIRING_TYPE
+            this[1] = AirPodsBleParser.PAIRING_MESSAGE_LENGTH
+        }
+        val mask = ByteArray(27).apply {
+            this[0] = 0xFF.toByte()
+            this[1] = 0xFF.toByte()
+        }
+        val exactFilter = ScanFilter.Builder()
+            .setManufacturerData(AirPodsBleParser.APPLE_COMPANY_ID, data, mask)
             .build()
 
+        val scanMode = if (fastForegroundScan) {
+            ScanSettings.SCAN_MODE_LOW_LATENCY
+        } else {
+            ScanSettings.SCAN_MODE_BALANCED
+        }
+
         val settings = ScanSettings.Builder()
-            .setScanMode(ScanSettings.SCAN_MODE_BALANCED)
+            .setScanMode(scanMode)
+            .setReportDelay(0L)
             .build()
 
         try {
-            scanner?.startScan(listOf(filter), settings, scanCallback)
+            scanner?.startScan(listOf(exactFilter), settings, scanCallback)
             scanning = true
-            Log.i(TAG, "BLE Apple 0x004C scan started (BALANCED)")
+            Log.i(TAG, "BLE Proximity Pairing scan started (fast=$fastForegroundScan)")
         } catch (e: SecurityException) {
             Log.w(TAG, "Missing BLE scan / location permission", e)
         } catch (e: Exception) {
-            Log.w(TAG, "BLE scan failed with filter, trying unfiltered fallback", e)
+            // Fallback to broad Apple 0x004C filter if controller rejects 27-byte mask
             try {
-                scanner?.startScan(emptyList(), settings, scanCallback)
+                val broadFilter = ScanFilter.Builder()
+                    .setManufacturerData(AirPodsBleParser.APPLE_COMPANY_ID, byteArrayOf(), byteArrayOf())
+                    .build()
+                scanner?.startScan(listOf(broadFilter), settings, scanCallback)
                 scanning = true
             } catch (_: Throwable) {
             }
@@ -450,6 +558,8 @@ class PodMonitorService : Service() {
         val paired = MediaControlHelper.findPairedAirPods(this) ?: return
         val hfpBat = MediaControlHelper.getBluetoothBatteryLevel(paired)
         val connected = MediaControlHelper.isDeviceConnected(paired) || MediaControlHelper.isBluetoothAudioConnected(this)
+        val nowSec = System.currentTimeMillis() / 1000L
+
         PodStateStore.update {
             it.copy(
                 detected = it.detected || connected || hfpBat != null,
@@ -459,7 +569,8 @@ class PodMonitorService : Service() {
                 combinedHfpBattery = hfpBat ?: it.combinedHfpBattery,
                 batterySource = if (it.batterySource == BatterySource.NONE && hfpBat != null) {
                     BatterySource.HFP
-                } else it.batterySource
+                } else it.batterySource,
+                lastSyncEpochSec = if (hfpBat != null) nowSec else it.lastSyncEpochSec
             )
         }
         if (connectAap && connected) {
@@ -468,29 +579,41 @@ class PodMonitorService : Service() {
         refreshNotificationAndWidget()
     }
 
+    /**
+     * Auto Play / Pause matching native iOS AirPods behavior:
+     * - Removing ANY bud from your ear (2->1 or 1->0) pauses active media.
+     * - Putting a bud back in your ear (0->1/2 or 1->2) resumes media if paused by ear detection
+     *   within the last 5 minutes.
+     */
     private fun handleEarDetectionChange(leftInEar: Boolean, rightInEar: Boolean) {
-        val state = PodStateStore.state.value
-        if (!state.autoEarPauseEnabled) {
-            lastLeftInEar = leftInEar
-            lastRightInEar = rightInEar
+        val currentCount = (if (leftInEar) 1 else 0) + (if (rightInEar) 1 else 0)
+        if (!earBaselineReady) {
+            earBaselineReady = true
+            lastInEarCount = currentCount
             return
         }
 
-        val wasAnyInEar = lastLeftInEar || lastRightInEar
-        val isAnyInEar = leftInEar || rightInEar
+        if (currentCount == lastInEarCount) return
 
-        if (wasAnyInEar && !isAnyInEar) {
-            if (MediaControlHelper.isMusicActive(this)) {
-                MediaControlHelper.pause(this)
-                pausedByEarDetect = true
+        val state = PodStateStore.state.value
+        val now = System.currentTimeMillis()
+        if (state.autoEarPauseEnabled && state.bluetoothConnected) {
+            if (currentCount < lastInEarCount) {
+                // User removed an AirPod from ear -> pause if media is playing
+                if (MediaControlHelper.isMusicActive(this)) {
+                    MediaControlHelper.pause(this)
+                    pausedByEarDetectAtMs = now
+                }
+            } else if (currentCount > lastInEarCount) {
+                // User put AirPod back in ear -> resume if we paused it recently
+                if (pausedByEarDetectAtMs > 0L && (now - pausedByEarDetectAtMs) < EAR_RESUME_WINDOW_MS) {
+                    MediaControlHelper.play(this)
+                    pausedByEarDetectAtMs = 0L
+                }
             }
-        } else if (!wasAnyInEar && isAnyInEar && pausedByEarDetect) {
-            MediaControlHelper.play(this)
-            pausedByEarDetect = false
         }
 
-        lastLeftInEar = leftInEar
-        lastRightInEar = rightInEar
+        lastInEarCount = currentCount
     }
 
     private fun refreshNotificationAndWidget(force: Boolean = false) {
@@ -538,11 +661,7 @@ class PodMonitorService : Service() {
 
     @SuppressLint("MissingPermission")
     private fun safeDeviceName(device: BluetoothDevice?): String? {
-        return try {
-            device?.name
-        } catch (_: SecurityException) {
-            null
-        }
+        return try { device?.name } catch (_: SecurityException) { null }
     }
 
     private fun isSelectedDevice(device: BluetoothDevice?): Boolean {
@@ -552,12 +671,12 @@ class PodMonitorService : Service() {
     }
 
     override fun onDestroy() {
+        pollJob?.cancel()
+        serviceScope.cancel()
         stopBleScan()
         aapController.release()
-        try {
-            unregisterReceiver(btReceiver)
-        } catch (_: Throwable) {
-        }
+        LidOverlayPopup.dismiss(this)
+        try { unregisterReceiver(btReceiver) } catch (_: Throwable) {}
         PodStateStore.update { it.copy(monitoringActive = false) }
         super.onDestroy()
     }

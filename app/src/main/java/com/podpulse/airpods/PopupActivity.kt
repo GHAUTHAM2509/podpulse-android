@@ -3,7 +3,6 @@ package com.podpulse.airpods
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -16,17 +15,10 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.BatteryChargingFull
-import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material.icons.rounded.Earbuds
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -35,23 +27,24 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.podpulse.airpods.ble.PodStateStore
-import com.podpulse.airpods.ui.AccentAmber
-import com.podpulse.airpods.ui.AccentCyan
-import com.podpulse.airpods.ui.AccentGreen
-import com.podpulse.airpods.ui.AccentRose
-import com.podpulse.airpods.ui.BgDark
-import com.podpulse.airpods.ui.BorderSubtle
-import com.podpulse.airpods.ui.CardDark
-import com.podpulse.airpods.ui.CardElevated
+import com.podpulse.airpods.ui.AirPodsProHeroGraphic
+import com.podpulse.airpods.ui.OneUiAmber
+import com.podpulse.airpods.ui.OneUiBlue
+import com.podpulse.airpods.ui.OneUiCard
+import com.podpulse.airpods.ui.OneUiCoral
+import com.podpulse.airpods.ui.OneUiGreen
+import com.podpulse.airpods.ui.OneUiPill
+import com.podpulse.airpods.ui.OneUiPillPressed
+import com.podpulse.airpods.ui.OneUiTextPrimary
+import com.podpulse.airpods.ui.OneUiTextSecondary
 import com.podpulse.airpods.ui.PodPulseTheme
-import com.podpulse.airpods.ui.TextPrimary
-import com.podpulse.airpods.ui.TextSecondary
 
 class PopupActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -62,7 +55,7 @@ class PopupActivity : ComponentActivity() {
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
-                        .background(Color.Black.copy(alpha = 0.25f))
+                        .background(Color.Black.copy(alpha = 0.28f))
                         .clickable(
                             interactionSource = remember { MutableInteractionSource() },
                             indication = null
@@ -72,60 +65,77 @@ class PopupActivity : ComponentActivity() {
                     Surface(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(16.dp)
+                            .padding(horizontal = 14.dp, vertical = 20.dp)
                             .clickable(
                                 interactionSource = remember { MutableInteractionSource() },
                                 indication = null
                             ) {},
-                        color = CardDark,
-                        shape = RoundedCornerShape(28.dp),
-                        border = BorderStroke(1.dp, BorderSubtle)
+                        color = OneUiCard,
+                        shape = RoundedCornerShape(30.dp)
                     ) {
                         Column(
-                            modifier = Modifier.padding(22.dp),
+                            modifier = Modifier.padding(horizontal = 22.dp, vertical = 22.dp),
                             horizontalAlignment = Alignment.CenterHorizontally
                         ) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Text(
-                                    text = state.deviceName,
-                                    color = TextPrimary,
-                                    fontSize = 20.sp,
-                                    fontWeight = FontWeight.Bold
-                                )
-                                IconButton(onClick = { finish() }) {
-                                    Icon(Icons.Rounded.Close, contentDescription = "Close", tint = TextSecondary)
-                                }
-                            }
                             Text(
-                                text = if (state.lidOpen) "Case open • Ready" else "AirPods Pro 2 Battery Snapshot",
-                                color = TextSecondary,
-                                fontSize = 13.sp,
-                                modifier = Modifier.align(Alignment.Start)
+                                text = state.deviceName,
+                                color = OneUiTextPrimary,
+                                fontSize = 22.sp,
+                                fontWeight = FontWeight.Bold
                             )
-                            Spacer(Modifier.height(22.dp))
+                            Spacer(Modifier.height(2.dp))
+                            Text(
+                                text = if (state.lidOpen) "Case opened • Ready" else "Battery snapshot",
+                                color = OneUiTextSecondary,
+                                fontSize = 13.sp
+                            )
+                            Spacer(Modifier.height(10.dp))
+
+                            AirPodsProHeroGraphic(
+                                connected = state.bluetoothConnected || state.detected,
+                                leftActive = state.leftInEar || state.leftBattery != null,
+                                rightActive = state.rightInEar || state.rightBattery != null,
+                                caseCharging = state.caseCharging
+                            )
+
+                            Spacer(Modifier.height(14.dp))
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceEvenly
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
                             ) {
-                                PopupBatteryRing("Left", state.leftBattery ?: state.combinedHfpBattery, state.leftCharging)
-                                PopupBatteryRing("Right", state.rightBattery ?: state.combinedHfpBattery, state.rightCharging)
-                                PopupBatteryRing("Case", state.caseBattery, state.caseCharging)
+                                PopupPillTile(
+                                    Modifier.weight(1f),
+                                    "Left",
+                                    state.leftBattery ?: state.combinedHfpBattery,
+                                    state.leftCharging
+                                )
+                                PopupPillTile(
+                                    Modifier.weight(1f),
+                                    "Right",
+                                    state.rightBattery ?: state.combinedHfpBattery,
+                                    state.rightCharging
+                                )
+                                PopupPillTile(
+                                    Modifier.weight(1f),
+                                    "Case",
+                                    state.caseBattery,
+                                    state.caseCharging
+                                )
                             }
-                            Spacer(Modifier.height(22.dp))
+
+                            Spacer(Modifier.height(20.dp))
                             Button(
                                 onClick = { finish() },
-                                modifier = Modifier.fillMaxWidth(),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(48.dp),
                                 colors = ButtonDefaults.buttonColors(
-                                    containerColor = AccentCyan,
-                                    contentColor = BgDark
+                                    containerColor = OneUiBlue,
+                                    contentColor = Color.White
                                 ),
-                                shape = RoundedCornerShape(14.dp)
+                                shape = RoundedCornerShape(24.dp)
                             ) {
-                                Text("Done", fontWeight = FontWeight.Bold, modifier = Modifier.padding(vertical = 4.dp))
+                                Text("Done", fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
                             }
                         }
                     }
@@ -136,37 +146,41 @@ class PopupActivity : ComponentActivity() {
 }
 
 @Composable
-private fun PopupBatteryRing(label: String, level: Int?, charging: Boolean) {
-    val progress = ((level ?: 0) / 100f).coerceIn(0f, 1f)
-    val color = when {
-        level == null -> BorderSubtle
-        charging -> AccentAmber
-        level <= 20 -> AccentRose
-        else -> AccentGreen
+private fun PopupPillTile(modifier: Modifier, label: String, level: Int?, charging: Boolean) {
+    val barColor = when {
+        level == null -> OneUiPillPressed
+        charging -> OneUiAmber
+        level <= 20 -> OneUiCoral
+        else -> OneUiGreen
     }
-    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-        Box(contentAlignment = Alignment.Center, modifier = Modifier.size(72.dp)) {
-            CircularProgressIndicator(
-                progress = { 1f },
-                modifier = Modifier.fillMaxSize(),
-                color = CardElevated,
-                strokeWidth = 6.dp
+    Surface(
+        modifier = modifier,
+        color = OneUiPill,
+        shape = RoundedCornerShape(18.dp)
+    ) {
+        Column(
+            modifier = Modifier.padding(12.dp),
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            Text(label, color = OneUiTextSecondary, fontSize = 12.sp)
+            Spacer(Modifier.height(4.dp))
+            Text(
+                text = level?.let { "$it%${if (charging) " ⚡" else ""}" } ?: "--",
+                color = OneUiTextPrimary,
+                fontSize = 18.sp,
+                fontWeight = FontWeight.Bold
             )
-            CircularProgressIndicator(
-                progress = { progress },
-                modifier = Modifier.fillMaxSize(),
-                color = color,
-                strokeWidth = 6.dp,
+            Spacer(Modifier.height(8.dp))
+            LinearProgressIndicator(
+                progress = { ((level ?: 0) / 100f).coerceIn(0f, 1f) },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(5.dp)
+                    .clip(RoundedCornerShape(3.dp)),
+                color = barColor,
+                trackColor = Color(0xFF32323A),
                 strokeCap = StrokeCap.Round
             )
-            if (charging) {
-                Icon(Icons.Rounded.BatteryChargingFull, contentDescription = null, tint = AccentAmber, modifier = Modifier.size(22.dp))
-            } else {
-                Icon(Icons.Rounded.Earbuds, contentDescription = null, tint = TextPrimary, modifier = Modifier.size(22.dp))
-            }
         }
-        Spacer(Modifier.height(8.dp))
-        Text(level?.let { "$it%" } ?: "--", color = TextPrimary, fontSize = 16.sp, fontWeight = FontWeight.Bold)
-        Text(label, color = TextSecondary, fontSize = 12.sp)
     }
 }

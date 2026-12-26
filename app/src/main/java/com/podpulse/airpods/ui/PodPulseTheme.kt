@@ -5,34 +5,38 @@ import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.graphics.Color
 
-val BgDark = Color(0xFF0A0D12)
-val CardDark = Color(0xFF141923)
-val CardElevated = Color(0xFF1C2331)
-val BorderSubtle = Color(0xFF263042)
-val AccentCyan = Color(0xFF38BDF8)
-val AccentGreen = Color(0xFF34D399)
-val AccentAmber = Color(0xFFFBBF24)
-val AccentRose = Color(0xFFFB7185)
-val TextPrimary = Color(0xFFF8FAFC)
-val TextSecondary = Color(0xFF94A3B8)
+// Samsung One UI 7 / One UI 8 OLED Dark Palette
+val OneUiBg = Color(0xFF000000)
+val OneUiCard = Color(0xFF17171A)
+val OneUiPill = Color(0xFF232328)
+val OneUiPillPressed = Color(0xFF2E2E35)
+val OneUiDividerColor = Color(0xFF28282E)
+val OneUiBlue = Color(0xFF3E8BFF)
+val OneUiBlueSoft = Color(0xFF1A2B45)
+val OneUiGreen = Color(0xFF2FD17B)
+val OneUiAmber = Color(0xFFFFB830)
+val OneUiCoral = Color(0xFFFF5468)
+val OneUiTextPrimary = Color(0xFFFAFAFC)
+val OneUiTextSecondary = Color(0xFF98989F)
+val OneUiTextMuted = Color(0xFF686870)
 
-private val PodColorScheme = darkColorScheme(
-    primary = AccentCyan,
-    secondary = AccentGreen,
-    background = BgDark,
-    surface = CardDark,
-    surfaceVariant = CardElevated,
-    onPrimary = BgDark,
-    onBackground = TextPrimary,
-    onSurface = TextPrimary,
-    onSurfaceVariant = TextSecondary,
-    outline = BorderSubtle
+private val OneUiDarkColors = darkColorScheme(
+    primary = OneUiBlue,
+    secondary = OneUiGreen,
+    background = OneUiBg,
+    surface = OneUiCard,
+    surfaceVariant = OneUiPill,
+    onPrimary = Color.White,
+    onBackground = OneUiTextPrimary,
+    onSurface = OneUiTextPrimary,
+    onSurfaceVariant = OneUiTextSecondary,
+    outline = OneUiDividerColor
 )
 
 @Composable
 fun PodPulseTheme(content: @Composable () -> Unit) {
     MaterialTheme(
-        colorScheme = PodColorScheme,
+        colorScheme = OneUiDarkColors,
         content = content
     )
 }

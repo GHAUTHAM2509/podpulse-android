@@ -8,18 +8,18 @@
     <!--
         IMPORTANT: Do NOT add neverForLocation to BLUETOOTH_SCAN.
         Android 12+ silently strips Apple 0x004C BLE manufacturer data (AirPods battery beacons)
-        when neverForLocation is declared. ACCESS_FINE_LOCATION is required so Android delivers
-        raw 0x004C Proximity Pairing packets to the app.
+        when neverForLocation is declared.
     -->
     <uses-permission android:name="android.permission.BLUETOOTH_SCAN" />
     <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />
     <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
     <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
 
-    <!-- Foreground service + Notifications + Audio + In-app GitHub updates -->
+    <!-- Foreground service + Notifications + Floating Lid Popup + Audio + In-app GitHub updates -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CONNECTED_DEVICE" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
     <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
@@ -46,7 +46,7 @@
             </intent-filter>
         </activity>
 
-        <!-- Lid-open popup card activity -->
+        <!-- Lid-open popup card activity (fallback / preview) -->
         <activity
             android:name=".PopupActivity"
             android:exported="false"
