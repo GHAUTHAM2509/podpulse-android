@@ -120,6 +120,7 @@ class MainActivity : ComponentActivity() {
     private var hasPermissions by mutableStateOf(false)
     private var locationEnabled by mutableStateOf(true)
     private var overlayAllowed by mutableStateOf(false)
+    private var startedServiceInOnCreate = false
     private lateinit var audioSyncManager: AudioSyncManager
 
     private val permissionLauncher = registerForActivityResult(
@@ -141,6 +142,7 @@ class MainActivity : ComponentActivity() {
         overlayAllowed = LidOverlayPopup.canShowOverlay(this)
 
         if (hasPermissions) {
+            startedServiceInOnCreate = true
             PodMonitorService.start(this, fastScan = true)
         }
 
@@ -179,7 +181,9 @@ class MainActivity : ComponentActivity() {
     override fun onStart() {
         super.onStart()
         audioSyncManager.start()
-        if (checkRequiredPermissions()) {
+        if (startedServiceInOnCreate) {
+            startedServiceInOnCreate = false
+        } else if (checkRequiredPermissions()) {
             PodMonitorService.setForegroundScan(this, true)
         }
     }

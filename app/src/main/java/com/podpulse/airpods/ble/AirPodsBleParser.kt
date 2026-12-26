@@ -52,25 +52,21 @@ object AirPodsBleParser {
     private const val MIN_PAYLOAD_LENGTH = 10
 
     fun parse(data: ByteArray?): ParsedBlePacket? {
-        if (data == null || data.size < MIN_PAYLOAD_LENGTH) return null
-        if (data[0] != PROXIMITY_PAIRING_TYPE) return null
-
-        val remainingLen = data[1].toInt() and 0xFF
-        if (remainingLen != (PAIRING_MESSAGE_LENGTH.toInt() and 0xFF)) return null
+        val slice = extractProximityPairingSlice(data) ?: return null
 
         // CRITICAL: Drop type-0x07 frames whose prefix is not 0x01 (e.g. 0x07 connect frames),
         // which otherwise corrupt charging & in-ear bits with garbage values.
-        if (data[2] != PAIRING_MESSAGE_PREFIX) return null
+        if (slice[2] != PAIRING_MESSAGE_PREFIX) return null
 
-        val modelId = ((data[3].toInt() and 0xFF) shl 8) or (data[4].toInt() and 0xFF)
+        val modelId = ((slice[3].toInt() and 0xFF) shl 8) or (slice[4].toInt() and 0xFF)
         val model = AirPodsModel.fromModelId(modelId)
         if (model == AirPodsModel.UNKNOWN) return null
 
-        val pubStatus = data[5].toInt() and 0xFF
-        val pubPodsBattery = data[6].toInt() and 0xFF
-        val pubFlags = (data[7].toInt() ushr 4) and 0x0F
-        val pubCaseBattery = data[7].toInt() and 0x0F
-        val pubLid = data[8].toInt() and 0xFF
+        val pubStatus = slice[5].toInt() and 0xFF
+        val pubPodsBattery = slice[6].toInt() and 0xFF
+        val pubFlags = (slice[7].toInt() ushr 4) and 0x0F
+        val pubCaseBattery = slice[7].toInt() and 0x0F
+        val pubLid = slice[8].toInt() and 0xFF
 
         // Exact CAPod DualApplePods bit definitions:
         val areValuesFlipped = !pubStatus.isBitSet(5)
@@ -126,6 +122,27 @@ object AirPodsBleParser {
             hasCaseContext = hasCaseContext,
             lidState = lidState
         )
+    }
+
+    private fun extractProximityPairingSlice(data: ByteArray?): ByteArray? {
+        if (data == null || data.size < MIN_PAYLOAD_LENGTH) return null
+        val targetLen = PAIRING_MESSAGE_LENGTH.toInt() and 0xFF
+        // Fast path: standard standalone Continuity Proximity Pairing payload at offset 0
+        if (data[0] == PROXIMITY_PAIRING_TYPE && (data[1].toInt() and 0xFF) == targetLen) {
+            return data
+        }
+        // Compound Apple Continuity TLV walk: multiple sub-messages packed in one 0x004C payload
+        var offset = 0
+        while (offset + 2 <= data.size) {
+            val type = data[offset]
+            val len = data[offset + 1].toInt() and 0xFF
+            if (len <= 0 || offset + 2 + len > data.size) break
+            if (type == PROXIMITY_PAIRING_TYPE && len == targetLen && (2 + len) >= MIN_PAYLOAD_LENGTH) {
+                return data.copyOfRange(offset, offset + 2 + len)
+            }
+            offset += 2 + len
+        }
+        return null
     }
 
     private fun Int.isBitSet(bitIndex: Int): Boolean = ((this ushr bitIndex) and 0x01) == 1
