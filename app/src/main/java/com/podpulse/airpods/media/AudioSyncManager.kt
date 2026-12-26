@@ -23,6 +23,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
 data class AudioSyncState(
@@ -34,10 +35,13 @@ data class AudioSyncState(
 /**
  * 120fps non-blocking bidirectional audio & volume sync engine.
  *
- * ALL AudioManager Binder IPCs (setStreamVolume / getStreamVolume / isMusicActive) run on
- * Dispatchers.IO — NEVER blocking the main Compose UI thread during slider drags.
- * Coalesces duplicate Android volume broadcasts + Settings.System observer callbacks and
- * suppresses echo snap-back for 300ms right after user slider gestures.
+ * - ALL AudioManager Binder IPCs run on Dispatchers.IO (never blocking the Compose main thread).
+ * - Coalesces Android volume broadcasts + Settings.System observer callbacks and suppresses
+ *   echo snap-back for 300ms after user slider drags.
+ * - Handles Bluetooth A2DP audio drain tail accurately when pausing/playing: never treats a
+ *   paused AudioPlaybackConfiguration entry as playing, updates Play/Pause optimistically on
+ *   tap, verifies across the A2DP drain window (600ms + 1200ms), and runs a lightweight 1s
+ *   foreground sync loop while the Activity is visible so external pause/play events always match.
  */
 class AudioSyncManager(private val context: Context) {
 
@@ -47,8 +51,12 @@ class AudioSyncManager(private val context: Context) {
 
     private var started = false
     private var refreshJob: Job? = null
+    private var playbackVerifyJob: Job? = null
+    private var heartbeatJob: Job? = null
     private var volumeWriteJob: Job? = null
-    @Volatile private var lastUserWriteMs = 0L
+
+    @Volatile private var lastUserVolumeWriteMs = 0L
+    @Volatile private var lastPlayToggleMs = 0L
     @Volatile private var lastSentVolumeStep = -1
 
     private val _audioState = MutableStateFlow(
@@ -66,7 +74,7 @@ class AudioSyncManager(private val context: Context) {
                 val stream = intent.getIntExtra("android.media.EXTRA_VOLUME_STREAM_TYPE", -1)
                 if (stream == AudioManager.STREAM_MUSIC || stream == -1) {
                     val newVol = intent.getIntExtra("android.media.EXTRA_VOLUME_STREAM_VALUE", -1)
-                    if (newVol >= 0 && SystemClock.uptimeMillis() - lastUserWriteMs > 300L) {
+                    if (newVol >= 0 && SystemClock.uptimeMillis() - lastUserVolumeWriteMs > 300L) {
                         val cur = _audioState.value
                         if (cur.volume != newVol) {
                             _audioState.value = cur.copy(volume = newVol.coerceIn(0, cur.maxVolume))
@@ -81,24 +89,21 @@ class AudioSyncManager(private val context: Context) {
 
     private val settingsObserver = object : ContentObserver(mainHandler) {
         override fun onChange(selfChange: Boolean) {
-            if (SystemClock.uptimeMillis() - lastUserWriteMs > 300L) {
+            if (SystemClock.uptimeMillis() - lastUserVolumeWriteMs > 300L) {
                 scheduleAsyncRefresh()
             }
         }
     }
 
+    /**
+     * IMPORTANT: On Android, paused media apps (Spotify, YouTube Music, Chrome, etc.) keep their
+     * AudioTrack inside AudioPlaybackConfiguration with USAGE_MEDIA even while paused!
+     * Never assume `configs.any { usage == USAGE_MEDIA }` means playing; instead trigger a
+     * staged isMusicActive verification across the Bluetooth A2DP buffer drain window.
+     */
     private val playbackCallback = object : AudioManager.AudioPlaybackCallback() {
         override fun onPlaybackConfigChanged(configs: MutableList<AudioPlaybackConfiguration>?) {
-            val active = configs?.any {
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                    it.audioAttributes.usage == android.media.AudioAttributes.USAGE_MEDIA
-                } else true
-            } ?: false
-            val cur = _audioState.value
-            if (cur.isPlaying != active) {
-                _audioState.value = cur.copy(isPlaying = active)
-            }
-            scheduleAsyncRefresh(delayMs = 120L)
+            schedulePlaybackVerification(initialDelayMs = 80L)
         }
     }
 
@@ -119,6 +124,7 @@ class AudioSyncManager(private val context: Context) {
         started = true
         scheduleAsyncRefresh(delayMs = 0L)
         syncBluetoothAudioFlagAsync()
+        startForegroundHeartbeat()
 
         val filter = IntentFilter("android.media.VOLUME_CHANGED_ACTION")
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -139,7 +145,9 @@ class AudioSyncManager(private val context: Context) {
     fun stop() {
         if (!started) return
         started = false
+        heartbeatJob?.cancel()
         refreshJob?.cancel()
+        playbackVerifyJob?.cancel()
         volumeWriteJob?.cancel()
         try { context.unregisterReceiver(volumeReceiver) } catch (_: Throwable) {}
         try { context.contentResolver.unregisterContentObserver(settingsObserver) } catch (_: Throwable) {}
@@ -157,7 +165,7 @@ class AudioSyncManager(private val context: Context) {
         if (clamped == lastSentVolumeStep && clamped == _audioState.value.volume) return
 
         lastSentVolumeStep = clamped
-        lastUserWriteMs = SystemClock.uptimeMillis()
+        lastUserVolumeWriteMs = SystemClock.uptimeMillis()
         _audioState.value = _audioState.value.copy(volume = clamped)
 
         volumeWriteJob?.cancel()
@@ -170,7 +178,7 @@ class AudioSyncManager(private val context: Context) {
     }
 
     fun adjustVolumeFromUi(direction: Int) {
-        lastUserWriteMs = SystemClock.uptimeMillis()
+        lastUserVolumeWriteMs = SystemClock.uptimeMillis()
         ioScope.launch {
             try {
                 audioManager.adjustStreamVolume(
@@ -188,38 +196,78 @@ class AudioSyncManager(private val context: Context) {
     }
 
     fun togglePlayPauseAsync() {
+        val cur = _audioState.value
+        val expectedPlaying = !cur.isPlaying
+        lastPlayToggleMs = SystemClock.uptimeMillis()
+        // Instant optimistic flip so Play/Pause icon & waveform react with 0ms latency
+        _audioState.value = cur.copy(isPlaying = expectedPlaying)
+
         ioScope.launch {
             MediaControlHelper.togglePlayPause(context)
-            delay(180L)
-            refreshNowIo()
         }
+        // Reconcile against true Android audio pipeline after A2DP buffer finishes draining
+        schedulePlaybackVerification(initialDelayMs = 600L)
     }
 
     fun nextTrackAsync() {
         ioScope.launch { MediaControlHelper.nextTrack(context) }
+        schedulePlaybackVerification(initialDelayMs = 450L)
     }
 
     fun previousTrackAsync() {
         ioScope.launch { MediaControlHelper.previousTrack(context) }
+        schedulePlaybackVerification(initialDelayMs = 450L)
     }
 
     fun refresh() = scheduleAsyncRefresh(delayMs = 0L)
+
+    private fun startForegroundHeartbeat() {
+        heartbeatJob?.cancel()
+        heartbeatJob = ioScope.launch {
+            while (isActive) {
+                delay(1_000L)
+                refreshNowIo(respectToggleGuard = true)
+            }
+        }
+    }
+
+    private fun schedulePlaybackVerification(initialDelayMs: Long) {
+        playbackVerifyJob?.cancel()
+        playbackVerifyJob = ioScope.launch {
+            if (initialDelayMs > 0L) delay(initialDelayMs)
+            refreshNowIo(respectToggleGuard = true)
+            delay(450L)
+            refreshNowIo(respectToggleGuard = false)
+            delay(650L)
+            refreshNowIo(respectToggleGuard = false)
+        }
+    }
 
     private fun scheduleAsyncRefresh(delayMs: Long = 50L) {
         refreshJob?.cancel()
         refreshJob = ioScope.launch {
             if (delayMs > 0L) delay(delayMs)
-            refreshNowIo()
+            refreshNowIo(respectToggleGuard = true)
         }
     }
 
-    private fun refreshNowIo() {
+    private fun refreshNowIo(respectToggleGuard: Boolean) {
         try {
-            val vol = audioManager.getStreamVolume(AudioManager.STREAM_MUSIC)
+            val now = SystemClock.uptimeMillis()
+            val cur = _audioState.value
+            val vol = if (now - lastUserVolumeWriteMs > 300L) {
+                audioManager.getStreamVolume(AudioManager.STREAM_MUSIC)
+            } else {
+                cur.volume
+            }
             val max = audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
-            val playing = audioManager.isMusicActive
+            val playing = if (respectToggleGuard && (now - lastPlayToggleMs < 550L)) {
+                cur.isPlaying
+            } else {
+                audioManager.isMusicActive
+            }
             val latest = AudioSyncState(volume = vol, maxVolume = max, isPlaying = playing)
-            if (_audioState.value != latest) {
+            if (cur != latest) {
                 _audioState.value = latest
             }
         } catch (_: Throwable) {

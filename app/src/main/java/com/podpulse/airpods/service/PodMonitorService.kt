@@ -69,8 +69,11 @@ class PodMonitorService : Service() {
         const val EXTRA_DEVICE_ADDRESS = "device_address"
         const val EXTRA_FOREGROUND_SCAN = "foreground_scan"
 
-        fun start(context: Context) {
-            val intent = Intent(context, PodMonitorService::class.java).apply { action = ACTION_START }
+        fun start(context: Context, fastScan: Boolean = false) {
+            val intent = Intent(context, PodMonitorService::class.java).apply {
+                action = ACTION_START
+                putExtra(EXTRA_FOREGROUND_SCAN, fastScan)
+            }
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 context.startForegroundService(intent)
             } else {
@@ -129,6 +132,7 @@ class PodMonitorService : Service() {
     private var scanner: BluetoothLeScanner? = null
     private var scanning = false
     private var fastForegroundScan = false
+    private var activeScanMode: Int = -1
     private lateinit var aapController: AapController
 
     private var earBaselineReady = false
@@ -382,9 +386,16 @@ class PodMonitorService : Service() {
             }
             ACTION_SET_FOREGROUND_SCAN -> {
                 val wantFast = intent.getBooleanExtra(EXTRA_FOREGROUND_SCAN, false)
-                if (wantFast != fastForegroundScan) {
-                    fastForegroundScan = wantFast
-                    if (scanning) restartBleScan()
+                fastForegroundScan = wantFast
+                val desiredMode = if (fastForegroundScan) {
+                    ScanSettings.SCAN_MODE_LOW_LATENCY
+                } else {
+                    ScanSettings.SCAN_MODE_BALANCED
+                }
+                if (!scanning) {
+                    startBleScan()
+                } else if (activeScanMode != desiredMode) {
+                    restartBleScan()
                 }
                 if (wantFast) {
                     startPeriodicPoll()
@@ -432,6 +443,9 @@ class PodMonitorService : Service() {
             }
         }
 
+        if (intent?.hasExtra(EXTRA_FOREGROUND_SCAN) == true) {
+            fastForegroundScan = intent.getBooleanExtra(EXTRA_FOREGROUND_SCAN, false)
+        }
         startAsForeground()
         val locOn = MediaControlHelper.isLocationEnabled(this)
         val btAudio = MediaControlHelper.isBluetoothAudioConnected(this)
@@ -442,7 +456,17 @@ class PodMonitorService : Service() {
                 locationServiceEnabled = locOn
             )
         }
-        restartBleScan()
+        val desiredMode = if (fastForegroundScan) {
+            ScanSettings.SCAN_MODE_LOW_LATENCY
+        } else {
+            ScanSettings.SCAN_MODE_BALANCED
+        }
+        if (!scanning || activeScanMode != desiredMode) {
+            restartBleScan()
+        }
+        if (fastForegroundScan) {
+            startPeriodicPoll()
+        }
         probePairedAirPods(connectAap = true)
         refreshNotificationAndWidget(force = true)
         return START_STICKY
@@ -528,6 +552,7 @@ class PodMonitorService : Service() {
         try {
             scanner?.startScan(listOf(exactFilter), settings, scanCallback)
             scanning = true
+            activeScanMode = scanMode
             Log.i(TAG, "BLE Proximity Pairing scan started (fast=$fastForegroundScan)")
         } catch (e: SecurityException) {
             Log.w(TAG, "Missing BLE scan / location permission", e)
@@ -539,6 +564,7 @@ class PodMonitorService : Service() {
                     .build()
                 scanner?.startScan(listOf(broadFilter), settings, scanCallback)
                 scanning = true
+                activeScanMode = scanMode
             } catch (_: Throwable) {
             }
         }
@@ -552,6 +578,7 @@ class PodMonitorService : Service() {
         } catch (_: Throwable) {
         }
         scanning = false
+        activeScanMode = -1
     }
 
     private fun probePairedAirPods(connectAap: Boolean) {

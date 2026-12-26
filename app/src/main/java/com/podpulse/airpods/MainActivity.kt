@@ -128,8 +128,7 @@ class MainActivity : ComponentActivity() {
         hasPermissions = checkRequiredPermissions()
         locationEnabled = MediaControlHelper.isLocationEnabled(this)
         if (hasPermissions) {
-            PodMonitorService.start(this)
-            PodMonitorService.setForegroundScan(this, true)
+            PodMonitorService.start(this, fastScan = true)
         }
     }
 
@@ -142,7 +141,7 @@ class MainActivity : ComponentActivity() {
         overlayAllowed = LidOverlayPopup.canShowOverlay(this)
 
         if (hasPermissions) {
-            PodMonitorService.start(this)
+            PodMonitorService.start(this, fastScan = true)
         }
 
         setContent {
@@ -157,8 +156,7 @@ class MainActivity : ComponentActivity() {
                     onToggleMonitoring = { enabled ->
                         if (enabled) {
                             if (checkRequiredPermissions()) {
-                                PodMonitorService.start(this)
-                                PodMonitorService.setForegroundScan(this, true)
+                                PodMonitorService.start(this, fastScan = true)
                             } else {
                                 requestRequiredPermissions()
                             }
@@ -728,7 +726,7 @@ private fun OneUi9MediaVolumeCard(audioSyncManager: AudioSyncManager) {
                 fontWeight = FontWeight.SemiBold
             )
             Text(
-                text = if (audioState.isPlaying) "Playing" else "Synced",
+                text = if (audioState.isPlaying) "Playing" else "Paused",
                 color = if (audioState.isPlaying) accent else OneUiTextSecondary,
                 fontSize = 12.5.sp,
                 fontWeight = FontWeight.Medium
