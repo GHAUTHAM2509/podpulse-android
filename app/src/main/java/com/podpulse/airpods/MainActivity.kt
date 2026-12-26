@@ -416,12 +416,14 @@ private fun OneUi9HeroSection(
                                 when {
                                     state.bluetoothConnected -> "Connected"
                                     state.detected -> "Nearby"
-                                    state.monitoringActive -> "Scanning"
+                                    state.monitoringActive -> "Disconnected"
                                     else -> "Paused"
                                 }
                             )
                             if (state.batterySource != BatterySource.NONE) {
                                 append(" • ${state.batterySource.badge}")
+                            } else if (!state.bluetoothConnected && !state.detected) {
+                                append(" • No data")
                             }
                             if (freshness != null) {
                                 append(" • $freshness")
@@ -492,13 +494,18 @@ private fun OneUi9HeroSection(
             }
 
             Spacer(Modifier.height(12.dp))
+            val hasAnyBattery = leftLevel != null || rightLevel != null || state.caseBattery != null
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
-                    text = if (state.lidOpen) "Case lid open" else "Live battery sync active",
+                    text = when {
+                        !hasAnyBattery -> "No data • Disconnected"
+                        state.lidOpen -> "Case lid open"
+                        else -> "Live battery sync active"
+                    },
                     color = OneUiTextMuted,
                     fontSize = 12.sp
                 )
@@ -573,7 +580,7 @@ private fun OneUi9BatteryTile(
             Spacer(Modifier.height(4.dp))
             Text(
                 text = level?.let { "$it%" } ?: "--",
-                color = OneUiTextPrimary,
+                color = if (level != null) OneUiTextPrimary else OneUiTextMuted,
                 fontSize = 20.sp,
                 fontWeight = FontWeight.Bold
             )
@@ -594,7 +601,7 @@ private fun OneUi9BatteryTile(
                     charging -> "Charging"
                     inEar -> "In ear"
                     level != null -> "Ready"
-                    else -> "Offline"
+                    else -> "No data"
                 },
                 color = if (inEar) accent else OneUiTextMuted,
                 fontSize = 11.sp

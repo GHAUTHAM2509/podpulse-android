@@ -38,7 +38,11 @@ class PodBatteryWidget : AppWidgetProvider() {
             views.setTextViewText(R.id.widget_title, s.deviceName)
             views.setTextViewText(
                 R.id.widget_status,
-                if (s.bluetoothConnected) "Connected" else if (s.detected) "Nearby" else "Standby"
+                when {
+                    s.bluetoothConnected -> "Connected"
+                    s.detected -> "Nearby"
+                    else -> "No data"
+                }
             )
 
             views.setTextViewText(

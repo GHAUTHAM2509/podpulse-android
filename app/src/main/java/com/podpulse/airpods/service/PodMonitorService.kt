@@ -70,6 +70,8 @@ class PodMonitorService : Service() {
         private const val WATCHDOG_STALE_PACKET_MS = 12_000L
         private const val WATCHDOG_COLD_PACKET_MS = 6_500L
         private const val WATCHDOG_RECOVERY_COOLDOWN_MS = 18_000L
+        private const val DISCONNECT_BLE_IGNORE_MS = 8_000L
+        private const val NEARBY_IDLE_EXPIRE_MS = 20_000L
         private const val ERR_SCAN_OUT_OF_HW_RESOURCES = 5
         private const val ERR_SCAN_TOO_FREQUENTLY = 6
 
@@ -166,6 +168,7 @@ class PodMonitorService : Service() {
     private var lastAnyValidBlePacketMs = 0L
     private var lastWatchdogRestartMs = 0L
     private var lastBleUiWriteMs = 0L
+    private var lastDisconnectedAtMs = 0L
 
     private var lastDominantModel: AirPodsModel? = null
     private var lastDominantModelRssi = -100
@@ -193,11 +196,7 @@ class PodMonitorService : Service() {
                     } else if (btState == BluetoothAdapter.STATE_OFF) {
                         cancelPendingScanJobs()
                         stopBleScanImmediate()
-                        aapController.disconnect()
-                        PodStateStore.update {
-                            it.copy(bluetoothConnected = false, aapStatus = AapStatus.DISCONNECTED)
-                        }
-                        refreshNotificationAndWidget(force = true)
+                        handleAirPodsDisconnected()
                     }
                     return
                 }
@@ -226,29 +225,25 @@ class PodMonitorService : Service() {
                 }
                 BluetoothA2dp.ACTION_CONNECTION_STATE_CHANGED -> {
                     val connState = intent.getIntExtra(BluetoothProfile.EXTRA_STATE, -1)
-                    if (connState == BluetoothProfile.STATE_CONNECTED &&
-                        (MediaControlHelper.isAirPodsDevice(device) || isSelectedDevice(device))
-                    ) {
-                        handleAirPodsConnected(device)
+                    if (MediaControlHelper.isAirPodsDevice(device) || isSelectedDevice(device)) {
+                        if (connState == BluetoothProfile.STATE_CONNECTED) {
+                            handleAirPodsConnected(device)
+                        } else if (connState == BluetoothProfile.STATE_DISCONNECTED) {
+                            handleAirPodsDisconnected()
+                        }
                     }
                 }
                 BluetoothDevice.ACTION_ACL_DISCONNECTED -> {
                     if (MediaControlHelper.isAirPodsDevice(device) || isSelectedDevice(device)) {
-                        aapController.disconnect()
-                        PodStateStore.update {
-                            it.copy(
-                                bluetoothConnected = false,
-                                aapStatus = AapStatus.DISCONNECTED,
-                                exactBatteryFromAap = false
-                            )
-                        }
-                        refreshNotificationAndWidget(force = true)
+                        handleAirPodsDisconnected()
                     }
                 }
                 ACTION_BT_BATTERY_CHANGED -> {
                     if (MediaControlHelper.isAirPodsDevice(device) || isSelectedDevice(device)) {
                         val pct = intent.getIntExtra(EXTRA_BT_BATTERY_LEVEL, -1)
-                        if (pct in 0..100) {
+                        val isConn = (device != null && MediaControlHelper.isDeviceConnected(device)) ||
+                            PodStateStore.state.value.bluetoothConnected
+                        if (pct in 0..100 && isConn) {
                             PodStateStore.update {
                                 it.copy(
                                     detected = true,
@@ -261,6 +256,8 @@ class PodMonitorService : Service() {
                             }
                             LidOverlayPopup.refreshIfVisible(this@PodMonitorService)
                             refreshNotificationAndWidget()
+                        } else if (pct < 0 && !isConn) {
+                            handleAirPodsDisconnected()
                         }
                     }
                 }
@@ -334,6 +331,17 @@ class PodMonitorService : Service() {
         // Mark scanner healthy BEFORE any UI write throttle
         lastAnyValidBlePacketMs = now
 
+        val current = PodStateStore.state.value
+
+        // When disconnected, ignore lid-closed / post-disconnect trailing packets so the UI stays on
+        // "No data" instead of resurfacing outdated numbers after closing the case or disconnecting.
+        if (!current.bluetoothConnected) {
+            val justDisconnected = (now - lastDisconnectedAtMs) < DISCONNECT_BLE_IGNORE_MS
+            if (parsed.lidState == LidState.CLOSED || (justDisconnected && parsed.lidState != LidState.OPEN)) {
+                return
+            }
+        }
+
         // Detect lid-open transition immediately (never throttled)
         val lidJustOpened = parsed.lidState == LidState.OPEN &&
             lastLidState != LidState.OPEN
@@ -342,7 +350,6 @@ class PodMonitorService : Service() {
         }
 
         // React immediately to ear-detection transitions (never throttled)
-        val current = PodStateStore.state.value
         if (current.aapStatus != AapStatus.CONNECTED) {
             handleEarDetectionChange(parsed.leftInEar, parsed.rightInEar)
         }
@@ -455,8 +462,7 @@ class PodMonitorService : Service() {
                 watchdogJob?.cancel()
                 cancelPendingScanJobs()
                 stopBleScanImmediate()
-                aapController.disconnect()
-                LidOverlayPopup.dismiss(this)
+                handleAirPodsDisconnected()
                 PodStateStore.update { it.copy(monitoringActive = false) }
                 stopForeground(STOP_FOREGROUND_REMOVE)
                 stopSelf()
@@ -595,6 +601,15 @@ class PodMonitorService : Service() {
 
                 val now = System.currentTimeMillis()
 
+                // 0. Expire stale nearby-only battery data when disconnected & case closed / out of range
+                if (!state.bluetoothConnected &&
+                    state.detected &&
+                    lastAnyValidBlePacketMs > 0L &&
+                    (now - lastAnyValidBlePacketMs) >= NEARBY_IDLE_EXPIRE_MS
+                ) {
+                    clearBatteryTelemetry()
+                }
+
                 // 1. Scanner died or never started
                 if (!scanning) {
                     scheduleScanRestart(reason = "watchdog-not-scanning", delayMs = SCAN_RESTART_GAP_MS)
@@ -675,6 +690,41 @@ class PodMonitorService : Service() {
             }
         }
 
+        refreshNotificationAndWidget(force = true)
+    }
+
+    private fun handleAirPodsDisconnected() {
+        aapController.disconnect()
+        earBaselineReady = false
+        lastInEarCount = 0
+        pausedByEarDetectAtMs = 0L
+        lastLidState = LidState.UNKNOWN
+        lastDisconnectedAtMs = System.currentTimeMillis()
+        clearBatteryTelemetry()
+    }
+
+    private fun clearBatteryTelemetry() {
+        PodStateStore.update {
+            it.copy(
+                detected = false,
+                bluetoothConnected = false,
+                leftBattery = null,
+                rightBattery = null,
+                caseBattery = null,
+                combinedHfpBattery = null,
+                leftCharging = false,
+                rightCharging = false,
+                caseCharging = false,
+                leftInEar = false,
+                rightInEar = false,
+                lidOpen = false,
+                exactBatteryFromAap = false,
+                batterySource = BatterySource.NONE,
+                aapStatus = AapStatus.DISCONNECTED,
+                lastSyncEpochSec = 0L
+            )
+        }
+        LidOverlayPopup.dismiss(this)
         refreshNotificationAndWidget(force = true)
     }
 
@@ -833,14 +883,30 @@ class PodMonitorService : Service() {
 
     private fun probePairedAirPods(connectAap: Boolean) {
         val paired = MediaControlHelper.findPairedAirPods(this) ?: return
-        val hfpBat = MediaControlHelper.getBluetoothBatteryLevel(paired)
+        val wasConnected = PodStateStore.state.value.bluetoothConnected
         val connected = MediaControlHelper.isDeviceConnected(paired) || MediaControlHelper.isBluetoothAudioConnected(this)
+
+        if (!connected) {
+            if (wasConnected) {
+                handleAirPodsDisconnected()
+            } else {
+                PodStateStore.update {
+                    it.copy(
+                        deviceName = safeDeviceName(paired) ?: it.deviceName,
+                        deviceAddress = paired.address
+                    )
+                }
+            }
+            return
+        }
+
+        val hfpBat = MediaControlHelper.getBluetoothBatteryLevel(paired)
         val nowSec = System.currentTimeMillis() / 1000L
 
         PodStateStore.update {
             it.copy(
-                detected = it.detected || connected || hfpBat != null,
-                bluetoothConnected = connected,
+                detected = true,
+                bluetoothConnected = true,
                 deviceName = safeDeviceName(paired) ?: it.deviceName,
                 deviceAddress = paired.address,
                 combinedHfpBattery = hfpBat ?: it.combinedHfpBattery,
@@ -850,7 +916,7 @@ class PodMonitorService : Service() {
                 lastSyncEpochSec = if (hfpBat != null) nowSec else it.lastSyncEpochSec
             )
         }
-        if (connectAap && connected) {
+        if (connectAap) {
             aapController.connect(paired)
         }
         refreshNotificationAndWidget()
@@ -917,11 +983,11 @@ class PodMonitorService : Service() {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
-        val title = if (s.detected) s.deviceName else "PodPulse • Listening for AirPods"
+        val title = if (s.detected) s.deviceName else "${s.deviceName} • Disconnected"
         val text = if (s.detected) {
             PodStateStore.batterySummaryText(s)
         } else {
-            "Open your AirPods Pro 2 case or connect via Bluetooth"
+            "No data • Open case or connect via Bluetooth"
         }
 
         return NotificationCompat.Builder(this, PodPulseApp.CHANNEL_MONITOR)

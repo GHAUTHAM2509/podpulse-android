@@ -278,7 +278,28 @@ class AudioSyncManager(private val context: Context) {
         ioScope.launch {
             val btConnected = MediaControlHelper.isBluetoothAudioConnected(context)
             PodStateStore.update {
-                if (it.bluetoothConnected != btConnected) it.copy(bluetoothConnected = btConnected) else it
+                when {
+                    it.bluetoothConnected && !btConnected -> it.copy(
+                        detected = false,
+                        bluetoothConnected = false,
+                        leftBattery = null,
+                        rightBattery = null,
+                        caseBattery = null,
+                        combinedHfpBattery = null,
+                        leftCharging = false,
+                        rightCharging = false,
+                        caseCharging = false,
+                        leftInEar = false,
+                        rightInEar = false,
+                        lidOpen = false,
+                        exactBatteryFromAap = false,
+                        batterySource = com.podpulse.airpods.ble.BatterySource.NONE,
+                        aapStatus = com.podpulse.airpods.ble.AapStatus.DISCONNECTED,
+                        lastSyncEpochSec = 0L
+                    )
+                    it.bluetoothConnected != btConnected -> it.copy(bluetoothConnected = btConnected)
+                    else -> it
+                }
             }
         }
     }

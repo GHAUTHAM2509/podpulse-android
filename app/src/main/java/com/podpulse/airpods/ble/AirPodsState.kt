@@ -114,8 +114,8 @@ object PodStateStore {
     }
 
     fun batterySummaryText(s: AirPodsState = _state.value): String {
-        if (s.leftBattery == null && s.rightBattery == null && s.combinedHfpBattery != null) {
-            return "AirPods ${s.combinedHfpBattery}%"
+        if (s.leftBattery == null && s.rightBattery == null && s.caseBattery == null) {
+            return s.combinedHfpBattery?.let { "AirPods $it%" } ?: "No data"
         }
         val l = s.leftBattery?.let { "L $it%${if (s.leftCharging) "⚡" else ""}" } ?: "L --"
         val r = s.rightBattery?.let { "R $it%${if (s.rightCharging) "⚡" else ""}" } ?: "R --"
