@@ -26,15 +26,10 @@ import java.io.OutputStream
 /**
  * Apple Accessory Protocol (AAP / AACP) controller over Bluetooth Classic L2CAP PSM 0x1001.
  *
- * Uses HiddenApiBypass to invoke Android's hidden Classic L2CAP socket creation APIs
- * (BluetoothDevice.createL2capSocket / createInsecureL2capSocket / BluetoothSocket constructor)
- * and runs the full AirPods Pro 2 handshake + feature flags + notification subscription.
- *
- * Note: On stock Android 15 and below without an OEM Bluetooth stack patch, Android's native
- * Fluoride/Bluedroid L2CAP FSM (l2c_fcr_chk_chan_modes) may reject or time out on PSM 0x1001.
- * On patched stock builds (e.g., Android 16+, OxygenOS/ColorOS 16+) or rooted devices with
- * btl2capfix, this connects directly and unlocks ANC, Transparency, Adaptive, Conversation
- * Awareness, and 1%-accurate battery telemetry.
+ * Uses HiddenApiBypass to open Classic L2CAP PSM 0x1001, starts the input stream reader
+ * BEFORE sending the handshake so zero early notifications are missed, parses multi-frame
+ * concatenated L2CAP reads cleanly, and retries notification subscription if battery telemetry
+ * hasn't arrived yet.
  */
 class AapController(
     private val onEarDetectionChanged: (leftInEar: Boolean, rightInEar: Boolean) -> Unit,
@@ -43,8 +38,12 @@ class AapController(
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var socket: BluetoothSocket? = null
     private var outputStream: OutputStream? = null
-    private var readerJob: Job? = null
+    private var sessionJob: Job? = null
     private var connectedAddress: String? = null
+
+    @Volatile private var receivedBatteryPacket = false
+    @Volatile private var rxFrameCount = 0
+    @Volatile private var rxBatteryCount = 0
 
     companion object {
         private const val TAG = "PodPulseAAP"
@@ -68,17 +67,40 @@ class AapController(
             0x04, 0x00, 0x04, 0x00, 0x0F, 0x00,
             0xFF.toByte(), 0xFF.toByte(), 0xFF.toByte(), 0xFF.toByte()
         )
+
+        // Alternate mask used by some AirPods Pro 2 firmware builds
+        private val REQUEST_NOTIFICATIONS_ALT = byteArrayOf(
+            0x04, 0x00, 0x04, 0x00, 0x0F, 0x00,
+            0xFF.toByte(), 0xFF.toByte(), 0xFE.toByte(), 0xFF.toByte()
+        )
     }
 
     val isConnected: Boolean
         get() = socket?.isConnected == true && outputStream != null
 
+    val isConnectingOrConnected: Boolean
+        get() = isConnected || sessionJob?.isActive == true
+
     @SuppressLint("MissingPermission")
-    fun connect(device: BluetoothDevice) {
-        if (connectedAddress == device.address && isConnected) return
+    fun connect(device: BluetoothDevice, forceReconnect: Boolean = false) {
+        // Do NOT tear down an in-flight connection when ACL_CONNECTED and A2DP_CONNECTED fire 150ms apart
+        if (!forceReconnect && connectedAddress == device.address && isConnectingOrConnected) {
+            if (isConnected && !receivedBatteryPacket) {
+                scope.launch {
+                    writePacket(REQUEST_NOTIFICATIONS_PACKET)
+                    delay(120)
+                    writePacket(REQUEST_NOTIFICATIONS_ALT)
+                }
+            }
+            return
+        }
         disconnect()
 
         connectedAddress = device.address
+        receivedBatteryPacket = false
+        rxFrameCount = 0
+        rxBatteryCount = 0
+
         PodStateStore.update {
             it.copy(
                 aapStatus = AapStatus.CONNECTING,
@@ -87,7 +109,7 @@ class AapController(
             )
         }
 
-        readerJob = scope.launch {
+        sessionJob = scope.launch {
             val attempts = listOf(
                 "createL2capSocket" to { invokeCreateL2cap(device, secure = true) },
                 "createInsecureL2capSocket" to { invokeCreateL2cap(device, secure = false) },
@@ -99,6 +121,7 @@ class AapController(
             var connectedSocket: BluetoothSocket? = null
 
             for ((label, creator) in attempts) {
+                if (!isActive) return@launch
                 val candidate = try {
                     creator()
                 } catch (t: Throwable) {
@@ -144,12 +167,6 @@ class AapController(
             socket = connectedSocket
             outputStream = connectedSocket.outputStream
 
-            writePacket(HANDSHAKE_PACKET)
-            delay(80)
-            writePacket(SET_FEATURES_PACKET)
-            delay(80)
-            writePacket(REQUEST_NOTIFICATIONS_PACKET)
-
             PodStateStore.update {
                 it.copy(
                     aapStatus = AapStatus.CONNECTED,
@@ -157,7 +174,42 @@ class AapController(
                 )
             }
 
-            readLoop(connectedSocket.inputStream)
+            // Launch handshake + notification subscription in parallel AFTER starting readLoop,
+            // so early battery & ear-detection frames are never dropped or piled up before reading.
+            val initJob = launch {
+                delay(100)
+                writePacket(HANDSHAKE_PACKET)
+                delay(150)
+                writePacket(SET_FEATURES_PACKET)
+                delay(150)
+                writePacket(REQUEST_NOTIFICATIONS_PACKET)
+
+                // If no battery notification arrived within 2s, retry both notification masks
+                delay(2_000)
+                if (isActive && isConnected && !receivedBatteryPacket) {
+                    Log.i(TAG, "No AAP 0x04 battery yet after 2s; retrying notification subscription")
+                    writePacket(REQUEST_NOTIFICATIONS_ALT)
+                    delay(200)
+                    writePacket(REQUEST_NOTIFICATIONS_PACKET)
+                }
+
+                // One more retry at 5s for slow device switches (e.g. Mac/iPad -> Android)
+                delay(3_000)
+                if (isActive && isConnected && !receivedBatteryPacket) {
+                    Log.i(TAG, "No AAP 0x04 battery yet after 5s; re-running handshake + subscribe")
+                    writePacket(HANDSHAKE_PACKET)
+                    delay(150)
+                    writePacket(REQUEST_NOTIFICATIONS_PACKET)
+                    delay(150)
+                    writePacket(REQUEST_NOTIFICATIONS_ALT)
+                }
+            }
+
+            try {
+                readLoop(connectedSocket.inputStream)
+            } finally {
+                initJob.cancel()
+            }
         }
     }
 
@@ -204,7 +256,7 @@ class AapController(
     }
 
     private fun readLoop(input: InputStream) {
-        val buffer = ByteArray(1024)
+        val buffer = ByteArray(2048)
         while (scope.isActive) {
             val len = try {
                 input.read(buffer)
@@ -212,7 +264,7 @@ class AapController(
                 break
             }
             if (len <= 0) break
-            parseIncomingPacket(buffer.copyOf(len))
+            parseIncomingBuffer(buffer.copyOf(len))
         }
         PodStateStore.update {
             if (it.aapStatus == AapStatus.CONNECTED) {
@@ -221,15 +273,54 @@ class AapController(
         }
     }
 
-    private fun parseIncomingPacket(data: ByteArray) {
+    /**
+     * L2CAP stream reads can contain multiple concatenated AAP frames in a single read()
+     * (e.g. Handshake ACK + 0x04 Battery + 0x06 Ear Detection + 0x09 Listening Mode).
+     * Scan for every `04 00 04 00` header inside [data] so no frame is ever lost.
+     */
+    private fun parseIncomingBuffer(data: ByteArray) {
         if (data.size < 6) return
-        val opcode = data[4].toInt() and 0xFF
+
+        val headerOffsets = ArrayList<Int>(4)
+        var i = 0
+        while (i <= data.size - 6) {
+            if (data[i] == 0x04.toByte() &&
+                data[i + 1] == 0x00.toByte() &&
+                data[i + 2] == 0x04.toByte() &&
+                data[i + 3] == 0x00.toByte()
+            ) {
+                headerOffsets.add(i)
+                i += 6
+            } else {
+                i++
+            }
+        }
+
+        if (headerOffsets.isEmpty()) {
+            rxFrameCount++
+            updateDiagNote()
+            return
+        }
+
+        for (idx in headerOffsets.indices) {
+            val start = headerOffsets[idx]
+            val end = if (idx + 1 < headerOffsets.size) headerOffsets[idx + 1] else data.size
+            val frame = if (start == 0 && end == data.size) data else data.copyOfRange(start, end)
+            rxFrameCount++
+            parseSingleFrame(frame)
+        }
+        updateDiagNote()
+    }
+
+    private fun parseSingleFrame(frame: ByteArray) {
+        if (frame.size < 6) return
+        val opcode = frame[4].toInt() and 0xFF
         when (opcode) {
-            0x04 -> parseBatteryNotification(data)
+            0x04 -> parseBatteryNotification(frame)
             0x06 -> {
-                if (data.size >= 8) {
-                    val primaryInEar = (data[6].toInt() and 0xFF) == 0x00
-                    val secondaryInEar = (data[7].toInt() and 0xFF) == 0x00
+                if (frame.size >= 8) {
+                    val primaryInEar = (frame[6].toInt() and 0xFF) == 0x00
+                    val secondaryInEar = (frame[7].toInt() and 0xFF) == 0x00
                     PodStateStore.update {
                         it.copy(
                             leftInEar = primaryInEar,
@@ -240,13 +331,13 @@ class AapController(
                 }
             }
             0x09 -> {
-                if (data.size >= 8) {
-                    when (data[6].toInt() and 0xFF) {
-                        0x0D -> NoiseControlMode.fromByte(data[7])?.let { mode ->
+                if (frame.size >= 8) {
+                    when (frame[6].toInt() and 0xFF) {
+                        0x0D -> NoiseControlMode.fromByte(frame[7])?.let { mode ->
                             PodStateStore.update { it.copy(noiseMode = mode) }
                         }
                         0x28 -> {
-                            val enabled = (data[7].toInt() and 0xFF) == 0x01
+                            val enabled = (frame[7].toInt() and 0xFF) == 0x01
                             PodStateStore.update { it.copy(conversationAwareness = enabled) }
                         }
                     }
@@ -257,7 +348,7 @@ class AapController(
 
     private fun parseBatteryNotification(data: ByteArray) {
         if (data.size < 7) return
-        val count = data[6].toInt() and 0xFF
+        val count = (data[6].toInt() and 0xFF).coerceAtMost(6)
         var offset = 7
 
         val cur = PodStateStore.state.value
@@ -267,31 +358,56 @@ class AapController(
         var leftCh = cur.leftCharging
         var rightCh = cur.rightCharging
         var caseCh = cur.caseCharging
+        var gotAnyValidLevel = false
 
         repeat(count) {
             if (offset + 4 >= data.size) return@repeat
             val component = data[offset].toInt() and 0xFF
             val level = data[offset + 2].toInt() and 0xFF
             val status = data[offset + 3].toInt() and 0xFF
-            val validLevel = if (level in 0..100) level else null
+            val isDisconnectedComponent = status == 0x04
+            val validLevel = if (!isDisconnectedComponent && level in 0..100) level else null
             val charging = status == 0x01
 
             when (component) {
                 0x04 -> {
-                    left = validLevel
-                    leftCh = charging
+                    if (validLevel != null) {
+                        left = validLevel
+                        gotAnyValidLevel = true
+                    }
+                    leftCh = if (isDisconnectedComponent) false else charging
                 }
                 0x02 -> {
-                    right = validLevel
-                    rightCh = charging
+                    if (validLevel != null) {
+                        right = validLevel
+                        gotAnyValidLevel = true
+                    }
+                    rightCh = if (isDisconnectedComponent) false else charging
                 }
                 0x08 -> {
-                    caseBat = validLevel
-                    caseCh = charging
+                    if (validLevel != null) {
+                        caseBat = validLevel
+                        gotAnyValidLevel = true
+                    }
+                    caseCh = if (isDisconnectedComponent) false else charging
+                }
+                0x01 -> {
+                    if (validLevel != null) {
+                        left = validLevel
+                        right = validLevel
+                        gotAnyValidLevel = true
+                    }
+                    leftCh = charging
+                    rightCh = charging
                 }
             }
             offset += 5
         }
+
+        if (!gotAnyValidLevel) return
+
+        receivedBatteryPacket = true
+        rxBatteryCount++
 
         PodStateStore.update {
             it.copy(
@@ -306,6 +422,12 @@ class AapController(
             )
         }
         onBatteryUpdated()
+    }
+
+    private fun updateDiagNote() {
+        PodStateStore.update {
+            it.copy(aapRxCount = rxFrameCount)
+        }
     }
 
     private fun invokeCreateL2cap(device: BluetoothDevice, secure: Boolean): BluetoothSocket? {
@@ -347,8 +469,9 @@ class AapController(
     }
 
     fun disconnect() {
-        readerJob?.cancel()
-        readerJob = null
+        sessionJob?.cancel()
+        sessionJob = null
+        receivedBatteryPacket = false
         try {
             outputStream?.close()
         } catch (_: Throwable) {

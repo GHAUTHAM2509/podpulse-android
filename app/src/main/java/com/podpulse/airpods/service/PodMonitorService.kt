@@ -27,7 +27,6 @@ import android.util.Log
 import androidx.core.app.NotificationCompat
 import com.podpulse.airpods.MainActivity
 import com.podpulse.airpods.PodPulseApp
-import com.podpulse.airpods.PopupActivity
 import com.podpulse.airpods.R
 import com.podpulse.airpods.aap.AapController
 import com.podpulse.airpods.ble.AapStatus
@@ -169,6 +168,7 @@ class PodMonitorService : Service() {
     private var lastWatchdogRestartMs = 0L
     private var lastBleUiWriteMs = 0L
     private var lastDisconnectedAtMs = 0L
+    private var blePacketCount = 0
 
     private var lastDominantModel: AirPodsModel? = null
     private var lastDominantModelRssi = -100
@@ -330,6 +330,7 @@ class PodMonitorService : Service() {
 
         // Mark scanner healthy BEFORE any UI write throttle
         lastAnyValidBlePacketMs = now
+        blePacketCount++
 
         val current = PodStateStore.state.value
 
@@ -410,7 +411,8 @@ class PodMonitorService : Service() {
                 rightInEar = parsed.rightInEar,
                 lidOpen = lidOpenNow,
                 batterySource = newSource,
-                lastSyncEpochSec = now / 1000L
+                lastSyncEpochSec = now / 1000L,
+                bleRxCount = blePacketCount
             )
         }
 
@@ -527,7 +529,12 @@ class PodMonitorService : Service() {
                 return START_STICKY
             }
             ACTION_RETRY_AAP -> {
-                probePairedAirPods(connectAap = true)
+                val paired = MediaControlHelper.findPairedAirPods(this)
+                if (paired != null) {
+                    aapController.connect(paired, forceReconnect = true)
+                } else {
+                    probePairedAirPods(connectAap = true)
+                }
                 return START_STICKY
             }
             ACTION_SELECT_DEVICE -> {
@@ -715,6 +722,7 @@ class PodMonitorService : Service() {
     }
 
     private fun clearBatteryTelemetry() {
+        blePacketCount = 0
         PodStateStore.update {
             it.copy(
                 detected = false,
@@ -732,7 +740,9 @@ class PodMonitorService : Service() {
                 exactBatteryFromAap = false,
                 batterySource = BatterySource.NONE,
                 aapStatus = AapStatus.DISCONNECTED,
-                lastSyncEpochSec = 0L
+                lastSyncEpochSec = 0L,
+                aapRxCount = 0,
+                bleRxCount = 0
             )
         }
         LidOverlayPopup.dismiss(this)
@@ -742,15 +752,6 @@ class PodMonitorService : Service() {
     private fun triggerPopup(subtitle: String? = null) {
         if (LidOverlayPopup.canShowOverlay(this)) {
             LidOverlayPopup.show(this, subtitleOverride = subtitle)
-        } else {
-            val popupIntent = Intent(this, PopupActivity::class.java).apply {
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
-            }
-            try {
-                startActivity(popupIntent)
-            } catch (e: Exception) {
-                Log.w(TAG, "Background popup blocked; grant 'Appear on top' permission.", e)
-            }
         }
     }
 
@@ -825,14 +826,17 @@ class PodMonitorService : Service() {
         val freshScanner = adapter.bluetoothLeScanner ?: return
         val scanMode = desiredScanMode()
 
-        // IMPORTANT: Samsung One UI silently drops ScanFilters with empty manufacturer data arrays.
-        // Always supply a non-empty Apple Proximity Pairing (0x07, 0x19) prefix + mask.
-        val compactFilter = ScanFilter.Builder()
-            .setManufacturerData(
-                AirPodsBleParser.APPLE_COMPANY_ID,
-                byteArrayOf(AirPodsBleParser.PROXIMITY_PAIRING_TYPE, AirPodsBleParser.PAIRING_MESSAGE_LENGTH),
-                byteArrayOf(0xFF.toByte(), 0xFF.toByte())
-            )
+        // CAPod-proven 27-byte Apple Proximity Pairing filter (0x07, 0x19) — verified on Samsung One UI
+        val paddedData = ByteArray(27).apply {
+            this[0] = AirPodsBleParser.PROXIMITY_PAIRING_TYPE
+            this[1] = AirPodsBleParser.PAIRING_MESSAGE_LENGTH
+        }
+        val paddedMask = ByteArray(27).apply {
+            this[0] = 0xFF.toByte()
+            this[1] = 0xFF.toByte()
+        }
+        val exactFilter = ScanFilter.Builder()
+            .setManufacturerData(AirPodsBleParser.APPLE_COMPANY_ID, paddedData, paddedMask)
             .build()
 
         val settings = ScanSettings.Builder()
@@ -847,7 +851,7 @@ class PodMonitorService : Service() {
         val callback = createScanCallback(gen)
 
         try {
-            freshScanner.startScan(listOf(compactFilter), settings, callback)
+            freshScanner.startScan(listOf(exactFilter), settings, callback)
             activeScanCallback = callback
             scanning = true
             activeScanMode = scanMode
@@ -858,22 +862,18 @@ class PodMonitorService : Service() {
         } catch (e: SecurityException) {
             Log.w(TAG, "Missing BLE scan / location permission", e)
         } catch (e: Exception) {
-            Log.w(TAG, "Compact BLE scan start threw (${e.message}); trying 27-byte filter fallback", e)
+            Log.w(TAG, "27-byte BLE scan start threw (${e.message}); trying 2-byte prefix fallback", e)
             try {
-                val paddedData = ByteArray(27).apply {
-                    this[0] = AirPodsBleParser.PROXIMITY_PAIRING_TYPE
-                    this[1] = AirPodsBleParser.PAIRING_MESSAGE_LENGTH
-                }
-                val paddedMask = ByteArray(27).apply {
-                    this[0] = 0xFF.toByte()
-                    this[1] = 0xFF.toByte()
-                }
-                val paddedFilter = ScanFilter.Builder()
-                    .setManufacturerData(AirPodsBleParser.APPLE_COMPANY_ID, paddedData, paddedMask)
+                val compactFilter = ScanFilter.Builder()
+                    .setManufacturerData(
+                        AirPodsBleParser.APPLE_COMPANY_ID,
+                        byteArrayOf(AirPodsBleParser.PROXIMITY_PAIRING_TYPE, AirPodsBleParser.PAIRING_MESSAGE_LENGTH),
+                        byteArrayOf(0xFF.toByte(), 0xFF.toByte())
+                    )
                     .build()
                 val fallbackGen = ++scanGeneration
                 val fallbackCb = createScanCallback(fallbackGen)
-                freshScanner.startScan(listOf(paddedFilter), settings, fallbackCb)
+                freshScanner.startScan(listOf(compactFilter), settings, fallbackCb)
                 activeScanCallback = fallbackCb
                 scanning = true
                 activeScanMode = scanMode

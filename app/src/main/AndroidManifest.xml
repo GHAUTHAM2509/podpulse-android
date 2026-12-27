@@ -46,15 +46,6 @@
             </intent-filter>
         </activity>
 
-        <!-- Lid-open popup card activity (fallback / preview) -->
-        <activity
-            android:name=".PopupActivity"
-            android:exported="false"
-            android:excludeFromRecents="true"
-            android:launchMode="singleTask"
-            android:showOnLockScreen="true"
-            android:theme="@style/Theme.PodPulse.Transparent" />
-
         <!-- FileProvider for in-app APK updates -->
         <provider
             android:name="androidx.core.content.FileProvider"

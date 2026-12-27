@@ -79,7 +79,9 @@ data class AirPodsState(
     val monitoringActive: Boolean = false,
     val locationServiceEnabled: Boolean = true,
     val lastSyncEpochSec: Long = 0L,
-    val statusNote: String? = null
+    val statusNote: String? = null,
+    val aapRxCount: Int = 0,
+    val bleRxCount: Int = 0
 )
 
 object PodStateStore {

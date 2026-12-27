@@ -177,24 +177,6 @@ class AudioSyncManager(private val context: Context) {
         }
     }
 
-    fun adjustVolumeFromUi(direction: Int) {
-        lastUserVolumeWriteMs = SystemClock.uptimeMillis()
-        ioScope.launch {
-            try {
-                audioManager.adjustStreamVolume(
-                    AudioManager.STREAM_MUSIC,
-                    direction,
-                    AudioManager.FLAG_SHOW_UI
-                )
-                val v = audioManager.getStreamVolume(AudioManager.STREAM_MUSIC)
-                val max = audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
-                lastSentVolumeStep = v
-                _audioState.value = _audioState.value.copy(volume = v, maxVolume = max)
-            } catch (_: Throwable) {
-            }
-        }
-    }
-
     fun togglePlayPauseAsync() {
         val cur = _audioState.value
         val expectedPlaying = !cur.isPlaying

@@ -11,14 +11,12 @@ import androidx.compose.ui.platform.LocalContext
 // Samsung One UI 9 (Android 17) Pitch-Black + Charcoal Frosted Glass Palette
 val OneUiBg = Color(0xFF030407)
 val OneUiGlassCard = Color(0xC9181A22)          // Deep charcoal frosted glass layer
-val OneUiGlassCardStrong = Color(0xE0161820)    // Popup frosted glass layer
 val OneUiGlassPill = Color(0xB8252834)          // Floating capsule surface
 val OneUiGlassPillPressed = Color(0xFF323646)
 val OneUiGlassRimTop = Color(0x28FFFFFF)        // Subtle top-lit specular glass border
 val OneUiGlassRimBottom = Color(0x08FFFFFF)     // Soft fading bottom rim
 val OneUiDividerColor = Color(0x18FFFFFF)
 val OneUiBlue = Color(0xFF4B93FF)
-val OneUiBlueSoft = Color(0x2E4B93FF)
 val OneUiGreen = Color(0xFF32D784)
 val OneUiAmber = Color(0xFFFFBD3A)
 val OneUiCoral = Color(0xFFFF5C70)

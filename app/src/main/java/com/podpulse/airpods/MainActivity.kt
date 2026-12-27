@@ -32,7 +32,6 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.BatteryChargingFull
 import androidx.compose.material.icons.rounded.Bluetooth
-import androidx.compose.material.icons.rounded.Earbuds
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Hearing
 import androidx.compose.material.icons.rounded.Layers
@@ -165,13 +164,6 @@ class MainActivity : ComponentActivity() {
                         } else {
                             PodMonitorService.stop(this)
                         }
-                    },
-                    onPreviewPopup = {
-                        if (LidOverlayPopup.canShowOverlay(this)) {
-                            LidOverlayPopup.show(this)
-                        } else {
-                            startActivity(Intent(this, PopupActivity::class.java))
-                        }
                     }
                 )
             }
@@ -253,8 +245,7 @@ private fun OneUi9DashboardScreen(
     overlayAllowed: Boolean,
     onRequestPermissions: () -> Unit,
     onOpenOverlaySettings: () -> Unit,
-    onToggleMonitoring: (Boolean) -> Unit,
-    onPreviewPopup: () -> Unit
+    onToggleMonitoring: (Boolean) -> Unit
 ) {
     val context = LocalContext.current
     val state by PodStateStore.state.collectAsState()
@@ -295,8 +286,7 @@ private fun OneUi9DashboardScreen(
             OneUi9HeroSection(
                 state = state,
                 onToggleMonitoring = onToggleMonitoring,
-                onPickDevice = { showDevicePicker = true },
-                onPreviewPopup = onPreviewPopup
+                onPickDevice = { showDevicePicker = true }
             )
 
             if (!hasPermissions) {
@@ -327,8 +317,7 @@ private fun OneUi9DashboardScreen(
             OneUi9SettingsCard(
                 state = state,
                 overlayAllowed = overlayAllowed,
-                onOpenOverlaySettings = onOpenOverlaySettings,
-                onPickDevice = { showDevicePicker = true }
+                onOpenOverlaySettings = onOpenOverlaySettings
             )
 
             Spacer(Modifier.height(28.dp))
@@ -350,8 +339,7 @@ private fun OneUi9DashboardScreen(
 private fun OneUi9HeroSection(
     state: AirPodsState,
     onToggleMonitoring: (Boolean) -> Unit,
-    onPickDevice: () -> Unit,
-    onPreviewPopup: () -> Unit
+    onPickDevice: () -> Unit
 ) {
     val accent = MaterialTheme.colorScheme.primary
 
@@ -499,31 +487,17 @@ private fun OneUi9HeroSection(
 
             Spacer(Modifier.height(12.dp))
             val hasAnyBattery = leftLevel != null || rightLevel != null || state.caseBattery != null
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    text = when {
-                        !hasAnyBattery -> "No data • Disconnected"
-                        state.lidOpen -> "Case lid open"
-                        else -> "Live battery sync active"
-                    },
-                    color = OneUiTextMuted,
-                    fontSize = 12.sp
-                )
-                Text(
-                    text = "Preview popup",
-                    color = accent,
-                    fontSize = 12.5.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(10.dp))
-                        .clickable { onPreviewPopup() }
-                        .padding(horizontal = 6.dp, vertical = 2.dp)
-                )
-            }
+            Text(
+                text = when {
+                    !hasAnyBattery && state.bluetoothConnected ->
+                        "Syncing battery… (AAP ${state.aapRxCount} • BLE ${state.bleRxCount})"
+                    !hasAnyBattery -> "No data • Disconnected"
+                    state.lidOpen -> "Case lid open"
+                    else -> "Live battery sync active"
+                },
+                color = OneUiTextMuted,
+                fontSize = 12.sp
+            )
         }
     }
 }
@@ -703,7 +677,7 @@ private fun OneUi9NoiseControlCard(state: AirPodsState) {
             onCheckedChange = { PodMonitorService.sendConversationAwareness(context, it) }
         )
 
-        if (!aapReady) {
+        if (state.aapStatus == AapStatus.UNAVAILABLE) {
             Spacer(Modifier.height(12.dp))
             Surface(
                 color = OneUiGlassPill,
@@ -835,8 +809,7 @@ private fun OneUi9MediaVolumeCard(audioSyncManager: AudioSyncManager) {
 private fun OneUi9SettingsCard(
     state: AirPodsState,
     overlayAllowed: Boolean,
-    onOpenOverlaySettings: () -> Unit,
-    onPickDevice: () -> Unit
+    onOpenOverlaySettings: () -> Unit
 ) {
     val context = LocalContext.current
     val accent = MaterialTheme.colorScheme.primary
@@ -902,24 +875,6 @@ private fun OneUi9SettingsCard(
                 Text("Allow 'Appear on top' for popup", fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
             }
         }
-
-        OneUiListDivider()
-
-        OneUiActionRow(
-            icon = Icons.Rounded.Earbuds,
-            title = "Select paired AirPods",
-            subtitle = state.deviceAddress ?: "Auto-detected by Apple AAP UUID",
-            onClick = onPickDevice
-        )
-
-        OneUiListDivider()
-
-        OneUiActionRow(
-            icon = Icons.Rounded.Bluetooth,
-            title = "Bluetooth connections",
-            subtitle = "Connect, disconnect, or manage audio output",
-            onClick = { MediaControlHelper.openBluetoothSettings(context) }
-        )
 
         OneUiListDivider()
 

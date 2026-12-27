@@ -45,35 +45,6 @@ object MediaControlHelper {
         return audioManager.isMusicActive
     }
 
-    fun getMediaVolume(context: Context): Pair<Int, Int> {
-        val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
-        return audioManager.getStreamVolume(AudioManager.STREAM_MUSIC) to
-            audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
-    }
-
-    fun setMediaVolume(context: Context, volume: Int, showUi: Boolean = false) {
-        val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
-        val max = audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
-        val clamped = volume.coerceIn(0, max)
-        val current = audioManager.getStreamVolume(AudioManager.STREAM_MUSIC)
-        if (clamped != current) {
-            audioManager.setStreamVolume(
-                AudioManager.STREAM_MUSIC,
-                clamped,
-                if (showUi) AudioManager.FLAG_SHOW_UI else 0
-            )
-        }
-    }
-
-    fun stepMediaVolume(context: Context, direction: Int) {
-        val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
-        audioManager.adjustStreamVolume(
-            AudioManager.STREAM_MUSIC,
-            direction,
-            AudioManager.FLAG_SHOW_UI
-        )
-    }
-
     fun isBluetoothAudioConnected(context: Context): Boolean {
         val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
         val outputs = audioManager.getDevices(AudioManager.GET_DEVICES_OUTPUTS)
@@ -178,12 +149,6 @@ object MediaControlHelper {
         } catch (_: Throwable) {
             null
         }
-    }
-
-    fun openBluetoothSettings(context: Context) {
-        context.startActivity(
-            Intent(Settings.ACTION_BLUETOOTH_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        )
     }
 
     fun openLocationSettings(context: Context) {
