@@ -66,10 +66,11 @@ class PodMonitorService : Service() {
         private const val COLD_START_SETTLE_MS = 350L
         private const val BG_DOWNGRADE_DEBOUNCE_MS = 15_000L
         private const val RATE_LIMIT_WINDOW_MS = 35_000L
-        private const val MAX_SCANS_PER_WINDOW = 3
-        private const val WATCHDOG_STALE_PACKET_MS = 12_000L
-        private const val WATCHDOG_COLD_PACKET_MS = 6_500L
-        private const val WATCHDOG_RECOVERY_COOLDOWN_MS = 18_000L
+        private const val MAX_SCANS_PER_WINDOW = 4
+        private const val WATCHDOG_CONNECTED_NO_DATA_MS = 4_500L
+        private const val WATCHDOG_STALE_PACKET_MS = 14_000L
+        private const val WATCHDOG_RECOVERY_COOLDOWN_MS = 12_000L
+        private const val SCREEN_UNLOCK_STALE_SCAN_MS = 10 * 60_000L
         private const val DISCONNECT_BLE_IGNORE_MS = 8_000L
         private const val NEARBY_IDLE_EXPIRE_MS = 20_000L
         private const val ERR_SCAN_OUT_OF_HW_RESOURCES = 5
@@ -161,7 +162,6 @@ class PodMonitorService : Service() {
     private var scanning = false
     private var fastForegroundScan = false
     private var activeScanMode: Int = -1
-    private var useBroadAppleFilter = false
     private val recentScanStartTimes = ArrayDeque<Long>()
 
     private var lastScanStartedMs = 0L
@@ -205,6 +205,14 @@ class PodMonitorService : Service() {
                     PodStateStore.update { it.copy(locationServiceEnabled = locOn) }
                     if (locOn && !scanning) {
                         scheduleScanRestart(reason = "location-enabled", delayMs = 400L)
+                    }
+                    return
+                }
+                Intent.ACTION_USER_PRESENT -> {
+                    val now = System.currentTimeMillis()
+                    val scanOld = lastScanStartedMs == 0L || (now - lastScanStartedMs) >= SCREEN_UNLOCK_STALE_SCAN_MS
+                    if (!scanning || scanOld) {
+                        scheduleScanRestart(reason = "screen-unlock", delayMs = 400L)
                     }
                     return
                 }
@@ -279,25 +287,17 @@ class PodMonitorService : Service() {
 
         override fun onScanFailed(errorCode: Int) {
             if (generation != scanGeneration) return
-            Log.w(TAG, "BLE scan failed (code=$errorCode, broad=$useBroadAppleFilter); scheduling recovery")
+            Log.w(TAG, "BLE scan failed (code=$errorCode); scheduling recovery")
             scanning = false
             activeScanCallback = null
             activeScanMode = -1
-
-            // Flip filter strategy on hardware/internal filter failures so we recover cleanly
-            if (errorCode == SCAN_FAILED_INTERNAL_ERROR ||
-                errorCode == SCAN_FAILED_FEATURE_UNSUPPORTED ||
-                errorCode == ERR_SCAN_OUT_OF_HW_RESOURCES
-            ) {
-                useBroadAppleFilter = !useBroadAppleFilter
-            }
 
             val retryDelayMs = if (errorCode == ERR_SCAN_TOO_FREQUENTLY) {
                 8_500L
             } else {
                 2_500L
             }
-            scheduleScanRestart(reason = "onScanFailed-$errorCode", delayMs = retryDelayMs)
+            scheduleScanRestart(reason = "onScanFailed-$errorCode", delayMs = retryDelayMs, forceReplacePending = true)
         }
     }
 
@@ -447,6 +447,7 @@ class PodMonitorService : Service() {
             addAction(BluetoothA2dp.ACTION_CONNECTION_STATE_CHANGED)
             addAction(ACTION_BT_BATTERY_CHANGED)
             addAction(LocationManager.PROVIDERS_CHANGED_ACTION)
+            addAction(Intent.ACTION_USER_PRESENT)
         }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             registerReceiver(btReceiver, filter, RECEIVER_EXPORTED)
@@ -471,17 +472,25 @@ class PodMonitorService : Service() {
             ACTION_SET_FOREGROUND_SCAN -> {
                 val wantFast = intent.getBooleanExtra(EXTRA_FOREGROUND_SCAN, false)
                 fastForegroundScan = wantFast
+                startScanWatchdog()
                 if (wantFast) {
                     bgDowngradeJob?.cancel()
                     startPeriodicPoll()
+                    probePairedAirPods(connectAap = false)
                     val now = System.currentTimeMillis()
-                    val stale = lastAnyValidBlePacketMs == 0L || (now - lastAnyValidBlePacketMs) > WATCHDOG_STALE_PACKET_MS
-                    if (!scanning || activeScanMode != ScanSettings.SCAN_MODE_LOW_LATENCY || stale) {
+                    val state = PodStateStore.state.value
+                    val packetsFresh = lastAnyValidBlePacketMs > 0L && (now - lastAnyValidBlePacketMs) < 5_000L
+                    val connectedNoData = state.bluetoothConnected &&
+                        state.leftBattery == null &&
+                        state.rightBattery == null &&
+                        (now - lastScanStartedMs) > 2_500L
+                    // Never kill a healthy scan that is already delivering packets;
+                    // restart only if scanner stopped, mode needs boosting without fresh data, or connected with no battery yet.
+                    if (!scanning || connectedNoData || (!packetsFresh && activeScanMode != ScanSettings.SCAN_MODE_LOW_LATENCY)) {
                         scheduleScanRestart(reason = "foreground-enter", delayMs = SCAN_RESTART_GAP_MS)
                     }
                 } else {
                     pollJob?.cancel()
-                    // Debounce step-down so quick app switches (PodPulse <-> Spotify) never thrash startScan
                     bgDowngradeJob?.cancel()
                     bgDowngradeJob = mainScope.launch {
                         delay(BG_DOWNGRADE_DEBOUNCE_MS)
@@ -622,16 +631,18 @@ class PodMonitorService : Service() {
                     continue
                 }
 
-                // 3. Stale-packet detection when user is actively using AirPods or viewing dashboard
-                if (fastForegroundScan || state.bluetoothConnected) {
+                // 3. Stale-packet detection ONLY while AirPods are actually Bluetooth-connected.
+                // Never thrash scan restarts when AirPods are closed/disconnected.
+                if (state.bluetoothConnected) {
                     val scanAge = now - lastScanStartedMs
                     val sinceLastPacket = if (lastAnyValidBlePacketMs > 0L) {
                         now - lastAnyValidBlePacketMs
                     } else {
                         scanAge
                     }
-                    val staleThreshold = if (lastAnyValidBlePacketMs == 0L) {
-                        WATCHDOG_COLD_PACKET_MS
+                    val missingBattery = state.leftBattery == null && state.rightBattery == null
+                    val staleThreshold = if (missingBattery) {
+                        WATCHDOG_CONNECTED_NO_DATA_MS
                     } else {
                         WATCHDOG_STALE_PACKET_MS
                     }
@@ -639,12 +650,11 @@ class PodMonitorService : Service() {
 
                     if (scanAge >= staleThreshold && sinceLastPacket >= staleThreshold && cooldownOk) {
                         lastWatchdogRestartMs = now
-                        useBroadAppleFilter = !useBroadAppleFilter
                         Log.i(
                             TAG,
-                            "BLE watchdog detected stale scan (no packet for ${sinceLastPacket}ms); recycling (broad=$useBroadAppleFilter)"
+                            "BLE watchdog detected stale connected scan (no packet for ${sinceLastPacket}ms, missingBat=$missingBattery); recycling"
                         )
-                        scheduleScanRestart(reason = "watchdog-stale", delayMs = SCAN_RESTART_GAP_MS)
+                        scheduleScanRestart(reason = "watchdog-connected-stale", delayMs = SCAN_RESTART_GAP_MS)
                     }
                 }
             }
@@ -669,11 +679,12 @@ class PodMonitorService : Service() {
         }
         device?.let { aapController.connect(it) }
 
-        // Ensure BLE scanner is fresh when AirPods connect so bud pickup / in-ear transitions never stall
+        // Ensure BLE scanner is fresh when AirPods connect (e.g. opening case or switching from another device)
         val now = System.currentTimeMillis()
         val scanTooOld = lastScanStartedMs == 0L || (now - lastScanStartedMs) >= SCAN_CONNECT_STALE_MS
-        val packetStale = lastAnyValidBlePacketMs == 0L || (now - lastAnyValidBlePacketMs) >= 10_000L
-        if (!scanning || scanTooOld || packetStale) {
+        val packetStale = lastAnyValidBlePacketMs == 0L || (now - lastAnyValidBlePacketMs) >= 5_000L
+        val missingBattery = PodStateStore.state.value.leftBattery == null && PodStateStore.state.value.rightBattery == null
+        if (!scanning || scanTooOld || (packetStale && missingBattery)) {
             scheduleScanRestart(reason = "airpods-connected", delayMs = SCAN_RESTART_GAP_MS)
         }
 
@@ -765,33 +776,41 @@ class PodMonitorService : Service() {
 
     /**
      * Serialized, rate-limit-safe BLE scan restart:
-     * - Stops the old ScanCallback first and invalidates its generation ID.
-     * - Waits at least [delayMs] (default 400ms) so Android's GattService cleanly unbinds the old client.
-     * - Respects Android's 5-starts-per-30s ceiling (caps at 3 starts per 35s).
-     * - Starts a brand-new ScanCallback on a freshly retrieved BluetoothLeScanner.
+     * - If a restart is already pending (e.g. ACL_CONNECTED followed 150ms later by A2DP_CONNECTED),
+     *   coalesces into the in-flight restart instead of cancelling and re-delaying it.
+     * - Checks Android's 5-starts-per-30s rate limit BEFORE stopping the current scan, so an active
+     *   scanner is NEVER killed and left blind waiting for a rate-limit slot.
+     * - Stops the old ScanCallback, waits 400ms for GattService teardown, and starts a brand-new ScanCallback.
      */
-    private fun scheduleScanRestart(reason: String, delayMs: Long = SCAN_RESTART_GAP_MS) {
+    private fun scheduleScanRestart(
+        reason: String,
+        delayMs: Long = SCAN_RESTART_GAP_MS,
+        forceReplacePending: Boolean = false
+    ) {
+        if (!forceReplacePending && scanTransitionJob?.isActive == true) {
+            return
+        }
         scanTransitionJob?.cancel()
         scanTransitionJob = mainScope.launch {
-            if (scanning) {
-                stopBleScanImmediate()
-            }
-
             val now = System.currentTimeMillis()
             while (recentScanStartTimes.isNotEmpty() && (now - recentScanStartTimes.first()) > RATE_LIMIT_WINDOW_MS) {
                 recentScanStartTimes.removeFirst()
             }
 
-            var waitMs = delayMs.coerceAtLeast(SCAN_RESTART_GAP_MS)
+            // Wait for a rate-limit slot BEFORE stopping any currently running scan!
             if (recentScanStartTimes.size >= MAX_SCANS_PER_WINDOW) {
                 val oldest = recentScanStartTimes.first()
-                val slotFreeIn = (oldest + RATE_LIMIT_WINDOW_MS + 500L) - now
-                if (slotFreeIn > waitMs) {
-                    waitMs = slotFreeIn
+                val slotWait = (oldest + RATE_LIMIT_WINDOW_MS + 500L) - now
+                if (slotWait > 0L) {
+                    delay(slotWait)
                 }
             }
 
-            delay(waitMs)
+            if (scanning) {
+                stopBleScanImmediate()
+            }
+
+            delay(delayMs.coerceAtLeast(SCAN_RESTART_GAP_MS))
             startBleScanImmediate(reason)
         }
     }
@@ -806,21 +825,15 @@ class PodMonitorService : Service() {
         val freshScanner = adapter.bluetoothLeScanner ?: return
         val scanMode = desiredScanMode()
 
-        val filter = if (useBroadAppleFilter) {
-            // Broad Apple 0x004C filter: catches both standard & compound Continuity packets
-            ScanFilter.Builder()
-                .setManufacturerData(AirPodsBleParser.APPLE_COMPANY_ID, byteArrayOf(), byteArrayOf())
-                .build()
-        } else {
-            // Compact 2-byte Proximity Pairing filter (0x07, 0x19) — fits cleanly in every BT chip's HW offload slot
-            ScanFilter.Builder()
-                .setManufacturerData(
-                    AirPodsBleParser.APPLE_COMPANY_ID,
-                    byteArrayOf(AirPodsBleParser.PROXIMITY_PAIRING_TYPE, AirPodsBleParser.PAIRING_MESSAGE_LENGTH),
-                    byteArrayOf(0xFF.toByte(), 0xFF.toByte())
-                )
-                .build()
-        }
+        // IMPORTANT: Samsung One UI silently drops ScanFilters with empty manufacturer data arrays.
+        // Always supply a non-empty Apple Proximity Pairing (0x07, 0x19) prefix + mask.
+        val compactFilter = ScanFilter.Builder()
+            .setManufacturerData(
+                AirPodsBleParser.APPLE_COMPANY_ID,
+                byteArrayOf(AirPodsBleParser.PROXIMITY_PAIRING_TYPE, AirPodsBleParser.PAIRING_MESSAGE_LENGTH),
+                byteArrayOf(0xFF.toByte(), 0xFF.toByte())
+            )
+            .build()
 
         val settings = ScanSettings.Builder()
             .setScanMode(scanMode)
@@ -834,28 +847,35 @@ class PodMonitorService : Service() {
         val callback = createScanCallback(gen)
 
         try {
-            freshScanner.startScan(listOf(filter), settings, callback)
+            freshScanner.startScan(listOf(compactFilter), settings, callback)
             activeScanCallback = callback
             scanning = true
             activeScanMode = scanMode
             val now = System.currentTimeMillis()
             lastScanStartedMs = now
             recentScanStartTimes.addLast(now)
-            Log.i(TAG, "BLE scan started (reason=$reason, mode=$scanMode, broad=$useBroadAppleFilter, gen=$gen)")
+            Log.i(TAG, "BLE scan started (reason=$reason, mode=$scanMode, gen=$gen)")
         } catch (e: SecurityException) {
             Log.w(TAG, "Missing BLE scan / location permission", e)
         } catch (e: Exception) {
-            Log.w(TAG, "BLE scan start threw (${e.message}); trying broad fallback", e)
+            Log.w(TAG, "Compact BLE scan start threw (${e.message}); trying 27-byte filter fallback", e)
             try {
-                val broadFilter = ScanFilter.Builder()
-                    .setManufacturerData(AirPodsBleParser.APPLE_COMPANY_ID, byteArrayOf(), byteArrayOf())
+                val paddedData = ByteArray(27).apply {
+                    this[0] = AirPodsBleParser.PROXIMITY_PAIRING_TYPE
+                    this[1] = AirPodsBleParser.PAIRING_MESSAGE_LENGTH
+                }
+                val paddedMask = ByteArray(27).apply {
+                    this[0] = 0xFF.toByte()
+                    this[1] = 0xFF.toByte()
+                }
+                val paddedFilter = ScanFilter.Builder()
+                    .setManufacturerData(AirPodsBleParser.APPLE_COMPANY_ID, paddedData, paddedMask)
                     .build()
                 val fallbackGen = ++scanGeneration
                 val fallbackCb = createScanCallback(fallbackGen)
-                freshScanner.startScan(listOf(broadFilter), settings, fallbackCb)
+                freshScanner.startScan(listOf(paddedFilter), settings, fallbackCb)
                 activeScanCallback = fallbackCb
                 scanning = true
-                useBroadAppleFilter = true
                 activeScanMode = scanMode
                 val now = System.currentTimeMillis()
                 lastScanStartedMs = now
@@ -918,6 +938,17 @@ class PodMonitorService : Service() {
         }
         if (connectAap) {
             aapController.connect(paired)
+        }
+        if (!wasConnected) {
+            val s = PodStateStore.state.value
+            val now = System.currentTimeMillis()
+            val missingBat = s.leftBattery == null && s.rightBattery == null
+            val stale = lastAnyValidBlePacketMs == 0L || (now - lastAnyValidBlePacketMs) >= 5_000L
+            if (!scanning || (missingBat && stale)) {
+                mainScope.launch {
+                    scheduleScanRestart(reason = "probe-newly-connected", delayMs = SCAN_RESTART_GAP_MS)
+                }
+            }
         }
         refreshNotificationAndWidget()
     }

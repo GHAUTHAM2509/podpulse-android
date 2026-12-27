@@ -184,7 +184,11 @@ class MainActivity : ComponentActivity() {
         if (startedServiceInOnCreate) {
             startedServiceInOnCreate = false
         } else if (checkRequiredPermissions()) {
-            PodMonitorService.setForegroundScan(this, true)
+            if (!PodStateStore.state.value.monitoringActive) {
+                PodMonitorService.start(this, fastScan = true)
+            } else {
+                PodMonitorService.setForegroundScan(this, true)
+            }
         }
     }
 
